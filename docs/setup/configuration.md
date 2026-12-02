@@ -77,6 +77,25 @@ odm:
 
 Do not commit real Git tokens. Use environment overrides (relaxed binding), for example `BLUEPRINT_VALIDATOR_ACTIVE`.
 
+### Registry (required while Policy is on V1)
+
+While Policy is still on V1, the validator also needs the Registry: Policy V1 sends only the descriptor, so Blueprint reads the product's Git repository and tag from Registry before running the check. If `blueprint.validator.active` is `true` but the Registry client is not configured, every evaluation fails closed with `Registry not configured`, and a blocking policy blocks publication.
+
+```yaml
+odm:
+  product-plane:
+    registry-service:
+      active: true
+      address: http://localhost:8086
+```
+
+| Property | Description |
+|----------|-------------|
+| `odm.product-plane.registry-service.active` | Must be `true` when the validator is active |
+| `odm.product-plane.registry-service.address` | Base URL of Registry V2; must not be blank |
+
+Environment examples: `ODM_PRODUCTPLANE_REGISTRYSERVICE_ACTIVE`, `ODM_PRODUCTPLANE_REGISTRYSERVICE_ADDRESS`. Registry must also have its Policy V1 bridge on (`policy-service.version: 1`). See the [Policy V1 compatibility adapter](../../src/main/java/org/opendatamesh/platform/pp/blueprint/old/v1/README.md). This section goes away when that adapter is removed.
+
 ## Server port
 
 - Default in root `application.yml`: **8080**
