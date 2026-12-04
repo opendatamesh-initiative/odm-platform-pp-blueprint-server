@@ -31,11 +31,18 @@ class RegisterBlueprint implements UseCase {
         Blueprint payload = command.blueprint();
         if (payload != null) {
             payload.setUuid(null);
+            clearEmptyReadme(payload);
         }
         transactionalOutboundPort.doInTransaction(() -> {
             semanticValidationOutboundPort.validate(payload);
             Blueprint created = persistenceOutboundPort.createBlueprint(payload);
             presenter.presentRegistered(created);
         });
+    }
+
+    private void clearEmptyReadme(Blueprint blueprint) {
+        if (blueprint.getReadme() != null && blueprint.getReadme().isEmpty()) {
+            blueprint.setReadme(null);
+        }
     }
 }

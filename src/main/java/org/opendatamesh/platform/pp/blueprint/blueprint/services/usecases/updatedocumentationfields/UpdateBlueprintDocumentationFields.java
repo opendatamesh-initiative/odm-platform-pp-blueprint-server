@@ -38,6 +38,7 @@ class UpdateBlueprintDocumentationFields implements UseCase {
             
             blueprint.setDisplayName(command.displayName());
             blueprint.setDescription(command.description());
+            updateReadme(blueprint);
 
             // replace the blueprint repo with the new one. If null preserve the existing one.
             if (command.blueprintRepo() != null) {
@@ -55,5 +56,12 @@ class UpdateBlueprintDocumentationFields implements UseCase {
             Blueprint blueprintUpdated = persistenceOutboundPort.update(blueprint);
             presenter.presentUpdated(blueprintUpdated);
         });
+    }
+
+    private void updateReadme(Blueprint blueprint) {
+        if (command.readme() == null) {
+            return;
+        }
+        blueprint.setReadme(command.readme().isEmpty() ? null : command.readme());
     }
 }

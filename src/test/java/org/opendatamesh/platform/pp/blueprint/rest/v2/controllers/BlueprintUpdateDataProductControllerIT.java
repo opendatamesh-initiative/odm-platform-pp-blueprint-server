@@ -280,6 +280,30 @@ public class BlueprintUpdateDataProductControllerIT extends BlueprintApplication
         deleteCreatedBlueprint(context.blueprintUuid);
     }
 
+    /**
+     * BDMD-5491 — Update data product refused for a documentation-only blueprint.
+     */
+    @Test
+    void whenUpdateFromDocumentationOnlyBlueprintThenReturn400() throws Exception {
+        BlueprintPair context = createBlueprintWithVersions("doc-only-update", "1.0.0", "2.0.0",
+                manifestMonorepoNoComposition(), manifestMonorepoNoComposition(), null);
+        try {
+            UpdateDataProductCommandRes request = buildUpdateRequest(context.blueprintName, false, null);
+
+            ResponseEntity<ErrorRes> response = rest.exchange(
+                    apiUrl(RoutesV2.BLUEPRINT_VERSIONS_UPDATE_DATA_PRODUCT),
+                    HttpMethod.POST,
+                    new HttpEntity<>(request, jsonHeaders()),
+                    ErrorRes.class);
+
+            assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+            assertThat(response.getBody().getError()).isEqualTo("BadRequestException");
+            assertThat(response.getBody().getMessage()).startsWith("Blueprint does not have an associated repository");
+        } finally {
+            deleteCreatedBlueprint(context.blueprintUuid);
+        }
+    }
+
     @Test
     void whenCurrentAndNextEqualThenReturn400() throws Exception {
         BlueprintPair context = createBlueprintWithVersions("mesh-dp", "1.0.0", "2.0.0");
@@ -1623,6 +1647,17 @@ public class BlueprintUpdateDataProductControllerIT extends BlueprintApplication
             String nextVersion,
             JsonNode currentManifest,
             JsonNode nextManifest) throws Exception {
+        return createBlueprintWithVersions(blueprintName, currentVersion, nextVersion,
+                currentManifest, nextManifest, buildBlueprintRepo());
+    }
+
+    private BlueprintPair createBlueprintWithVersions(
+            String blueprintName,
+            String currentVersion,
+            String nextVersion,
+            JsonNode currentManifest,
+            JsonNode nextManifest,
+            BlueprintRes.BlueprintRepoRes blueprintRepo) throws Exception {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         String uniqueBlueprintName = blueprintName + "-" + suffix;
 
@@ -1631,7 +1666,7 @@ public class BlueprintUpdateDataProductControllerIT extends BlueprintApplication
         blueprint.setDisplayName(uniqueBlueprintName + "-display");
         blueprint.setDescription(uniqueBlueprintName + "-description");
         blueprint.setBlueprintType(BlueprintTypeRes.BLUEPRINT);
-        blueprint.setBlueprintRepo(buildBlueprintRepo());
+        blueprint.setBlueprintRepo(blueprintRepo);
 
         ResponseEntity<BlueprintRes> createdBlueprint = rest.postForEntity(
                 apiUrl(RoutesV2.BLUEPRINTS),

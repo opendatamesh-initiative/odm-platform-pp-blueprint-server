@@ -337,7 +337,11 @@ class UpdateDataProductFromBlueprintVersion implements UseCase {
                             + "Hint: It can only be used when composed by a Blueprint.");
         }
         BlueprintRepo parentRepo = nextVersion.getBlueprint().getBlueprintRepo();
-        if (parentRepo == null || !StringUtils.hasText(parentRepo.getDescriptorTemplatePath())) {
+        if (parentRepo == null) {
+            throw new BadRequestException(
+                    "Blueprint does not have an associated repository; it cannot be used to update a data product");
+        }
+        if (!StringUtils.hasText(parentRepo.getDescriptorTemplatePath())) {
             throw new BadRequestException("Descriptor template path is required for a Blueprint");
         }
     }

@@ -1525,6 +1525,41 @@ ResponseEntity<BlueprintRes> blueprintResponse = rest.postForEntity(
         }
     }
 
+    /**
+     * BDMD-5491 — Publish refused for a documentation-only blueprint
+     * Given a blueprint without a linked repository
+     * When the client publishes a valid version for it
+     * Then the response status is 400 and no version is persisted
+     */
+    @Test
+    public void whenPublishForDocumentationOnlyBlueprintThenReturn400() throws IOException {
+        String prefix = "pubBpDocOnly-" + java.util.UUID.randomUUID().toString().substring(0, 8);
+        String blueprintUuid = createBlueprint(prefix, BlueprintTypeRes.BLUEPRINT, null);
+        try {
+            BlueprintRes blueprint = new BlueprintRes();
+            blueprint.setUuid(blueprintUuid);
+            PublishBlueprintVersionCommandRes cmd = publishCommand(
+                    blueprint,
+                    prefix + "-version",
+                    prefix + "-manifest",
+                    "1.0.0",
+                    "odm-blueprint-manifest",
+                    "1.0.0"
+            );
+
+            ResponseEntity<String> response = rest.postForEntity(
+                    apiUrl(RoutesV2.BLUEPRINT_VERSIONS_PUBLISH),
+                    new HttpEntity<>(cmd),
+                    String.class
+            );
+
+            assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+            assertThat(response.getBody()).contains("Blueprint does not have an associated repository");
+        } finally {
+            rest.delete(apiUrl(RoutesV2.BLUEPRINTS, "/" + blueprintUuid));
+        }
+    }
+
     private void assertPublishInvalidManifestReturns400WithHint(
             String classpathManifest,
             String expectedProblemFragment,

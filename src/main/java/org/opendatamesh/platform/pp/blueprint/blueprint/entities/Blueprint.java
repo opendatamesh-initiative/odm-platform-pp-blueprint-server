@@ -28,6 +28,9 @@ public class Blueprint extends VersionedEntity {
     @Column(name = "description")
     private String description;
 
+    @Column(name = "readme")
+    private String readme;
+
     @Column(name = "blueprint_type", nullable = false)
     @Enumerated(EnumType.STRING)
     private BlueprintType blueprintType;
@@ -75,6 +78,14 @@ public class Blueprint extends VersionedEntity {
 
     public void setDescription(String description) {
         this.description = description;
+    }
+
+    public String getReadme() {
+        return readme;
+    }
+
+    public void setReadme(String readme) {
+        this.readme = readme;
     }
 
     public BlueprintType getBlueprintType() {

@@ -1771,6 +1771,32 @@ public class BlueprintInstantiationControllerIT extends BlueprintApplicationIT {
         deleteCreatedBlueprint(storage.toContext());
     }
 
+    /**
+     * BDMD-5491 — Instantiation refused for a documentation-only blueprint.
+     * Given a blueprint without a linked repository (and a version stored through the CRUD API)
+     * When the client instantiates it
+     * Then the response status is 400 and the message states the blueprint has no repository
+     */
+    @Test
+    void whenInstantiateDocumentationOnlyBlueprintThenReturn400() throws Exception {
+        BlueprintContext context = createBlueprintAndVersion("doc-only-instantiate", "1.0.0",
+                manifestMonorepoNoComposition(), (BlueprintRes.BlueprintRepoRes) null);
+        try {
+            ResponseEntity<String> response = rest.exchange(
+                    apiUrl(RoutesV2.BLUEPRINT_VERSIONS_INSTANTIATE),
+                    HttpMethod.POST,
+                    new HttpEntity<>(buildInstantiateRequest(context.blueprintName, context.versionNumber, "prod", 365),
+                            jsonHeaders()),
+                    String.class);
+
+            assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+            assertThat(response.getBody()).contains("Blueprint does not have an associated repository");
+            assertThat(response.getBody()).doesNotContain("Descriptor template path is required");
+        } finally {
+            deleteCreatedBlueprint(context);
+        }
+    }
+
     private void assertInstantiateInvalidManifestReturns400WithHint(
             String classpathManifest,
             String expectedProblemFragment,
@@ -1999,6 +2025,16 @@ public class BlueprintInstantiationControllerIT extends BlueprintApplicationIT {
             JsonNode manifestContent,
             String descriptorTemplatePath)
             throws Exception {
+        return createBlueprintAndVersion(blueprintName, version, manifestContent,
+                buildBlueprintRepo(descriptorTemplatePath));
+    }
+
+    private BlueprintContext createBlueprintAndVersion(
+            String blueprintName,
+            String version,
+            JsonNode manifestContent,
+            BlueprintRes.BlueprintRepoRes blueprintRepo)
+            throws Exception {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         String uniqueBlueprintName = blueprintName + "-" + suffix;
         ObjectNode content = (ObjectNode) manifestContent.deepCopy();
@@ -2010,7 +2046,7 @@ public class BlueprintInstantiationControllerIT extends BlueprintApplicationIT {
         blueprint.setDisplayName(prefix + "-display");
         blueprint.setDescription(prefix + "-description");
         blueprint.setBlueprintType(BlueprintTypeRes.BLUEPRINT);
-        blueprint.setBlueprintRepo(buildBlueprintRepo(descriptorTemplatePath));
+        blueprint.setBlueprintRepo(blueprintRepo);
 
         ResponseEntity<BlueprintRes> createdBlueprint = rest.postForEntity(
                 apiUrl(RoutesV2.BLUEPRINTS),

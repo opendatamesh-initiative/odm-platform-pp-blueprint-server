@@ -9,6 +9,7 @@ public record UpdateBlueprintDocumentationFieldsCommand(
         String blueprintUuid,
         String displayName,
         String description,
+        String readme,
         BlueprintRepo blueprintRepo,
         List<Label> labels
 ) {
