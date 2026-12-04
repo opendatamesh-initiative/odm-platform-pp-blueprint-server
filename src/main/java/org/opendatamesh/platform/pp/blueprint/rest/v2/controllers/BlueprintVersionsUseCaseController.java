@@ -39,7 +39,7 @@ public class BlueprintVersionsUseCaseController {
     @ApiResponses(value = {
             @ApiResponse(responseCode = "201", description = "Blueprint published successfully",
                     content = @Content(schema = @Schema(implementation = PublishBlueprintVersionResponseRes.class))),
-            @ApiResponse(responseCode = "400", description = "Invalid request (including semantic validation failure)"),
+            @ApiResponse(responseCode = "400", description = "Invalid request (including semantic validation failure, or a blueprint without an associated repository)"),
             @ApiResponse(responseCode = "409", description = "Conflict (e.g. duplicate blueprint version name)"),
             @ApiResponse(responseCode = "500", description = "Internal server error")
     })

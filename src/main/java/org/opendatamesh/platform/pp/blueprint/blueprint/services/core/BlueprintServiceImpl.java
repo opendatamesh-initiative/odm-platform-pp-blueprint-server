@@ -105,11 +105,8 @@ public class BlueprintServiceImpl extends GenericMappedAndFilteredCrudServiceImp
     }
 
     private void validateBlueprintTypeAndDescriptorPath(Blueprint blueprint) {
-        if (blueprint.getBlueprintType() == null) {
+        if (blueprint.getBlueprintType() == null || blueprint.getBlueprintRepo() == null) {
             return;
-        }
-        if (blueprint.getBlueprintRepo() == null) {
-            throw new BadRequestException("Blueprint repository is required");
         }
         boolean hasDescriptorPath = StringUtils.hasText(blueprint.getBlueprintRepo().getDescriptorTemplatePath());
         if (blueprint.getBlueprintType() == BlueprintType.BLUEPRINT && !hasDescriptorPath) {

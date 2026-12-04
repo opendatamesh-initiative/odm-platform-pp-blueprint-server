@@ -21,6 +21,12 @@ public class BlueprintRes extends VersionedRes {
     @Schema(description = "The description of the blueprint", requiredMode = Schema.RequiredMode.NOT_REQUIRED)
     private String description;
 
+    @Schema(description = "Markdown README of the blueprint, stored in the catalog (not read from Git). "
+            + "Documentation-only blueprints (no blueprintRepo) use it as their main documentation; "
+            + "for Git-backed blueprints the README of the selected version takes precedence when not empty.",
+            requiredMode = Schema.RequiredMode.NOT_REQUIRED)
+    private String readme;
+
     @Schema(
             description = "Catalog blueprint type: BLUEPRINT is the root Blueprint; MODULE is the Blueprint module (component)",
             requiredMode = Schema.RequiredMode.REQUIRED,
@@ -28,6 +34,10 @@ public class BlueprintRes extends VersionedRes {
     )
     private BlueprintTypeRes blueprintType;
 
+    @Schema(description = "The Git repository of the blueprint. Omit (null) to register a documentation-only blueprint: "
+            + "versions, tags, parameters, instantiation, data product updates and repository content are not available "
+            + "until a repository is linked.",
+            requiredMode = Schema.RequiredMode.NOT_REQUIRED)
     private BlueprintRepoRes blueprintRepo;
 
     @Schema(description = "Catalog labels assigned to this blueprint")
@@ -63,6 +73,14 @@ public class BlueprintRes extends VersionedRes {
 
     public void setDescription(String description) {
         this.description = description;
+    }
+
+    public String getReadme() {
+        return readme;
+    }
+
+    public void setReadme(String readme) {
+        this.readme = readme;
     }
 
     public BlueprintTypeRes getBlueprintType() {

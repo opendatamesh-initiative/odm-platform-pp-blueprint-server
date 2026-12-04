@@ -29,7 +29,7 @@ public class BlueprintUseCaseController {
     @Autowired
     private BlueprintUseCasesService blueprintUseCasesService;
 
-    @Operation(summary = "Register a blueprint", description = "Creates a new blueprint with repository configuration using semantic validation (URLs, paths).")
+    @Operation(summary = "Register a blueprint", description = "Creates a new blueprint using semantic validation (URLs, paths). The repository configuration is optional: without it the blueprint is documentation only (catalog entry with README; no versions or instantiation).")
     @ApiResponses(value = {
             @ApiResponse(responseCode = "201", description = "Blueprint registered successfully",
                     content = @Content(schema = @Schema(implementation = RegisterBlueprintResponseRes.class))),
@@ -46,7 +46,7 @@ public class BlueprintUseCaseController {
         return blueprintUseCasesService.registerBlueprint(command);
     }
 
-    @Operation(summary = "Update blueprint documentation fields", description = "Updates display name, description, and optionally nested repository configuration")
+    @Operation(summary = "Update blueprint documentation fields", description = "Updates display name, description, README, labels and optionally nested repository configuration. A documentation-only blueprint (no repository) can be updated without a repository, or upgraded by sending one")
     @ApiResponses(value = {
             @ApiResponse(responseCode = "200", description = "Blueprint updated successfully",
                     content = @Content(schema = @Schema(implementation = UpdateBlueprintDocumentationFieldsResponseRes.class))),

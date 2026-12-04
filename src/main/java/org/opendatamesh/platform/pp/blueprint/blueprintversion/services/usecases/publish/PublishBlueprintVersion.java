@@ -50,6 +50,7 @@ class PublishBlueprintVersion implements UseCase {
 
             Blueprint blueprint = blueprintPersistenceOutboundPort.findByUuidOrName(blueprintVersion.getBlueprintUuid(), blueprintVersion.getBlueprint().getName());
             blueprintVersion.setBlueprint(blueprint);
+            validateBlueprintHasRepository(blueprint);
             validateExistingReadme(blueprint, blueprintVersion);
 
             JsonNode filled = manifestOutboundPort.autofillManifest(blueprintVersion.getSpec(), blueprintVersion.getSpecVersion(), blueprintVersion.getContent(), blueprint.getName());
@@ -73,6 +74,13 @@ class PublishBlueprintVersion implements UseCase {
             BlueprintVersion created = blueprintVersionPersistencePort.createBlueprintVersion(blueprintVersion);
             presenter.presentPublished(created);
         });
+    }
+
+    private void validateBlueprintHasRepository(Blueprint blueprint) {
+        if (blueprint.getBlueprintRepo() == null) {
+            throw new BadRequestException(
+                    "Blueprint does not have an associated repository; link a repository to the blueprint before publishing a version");
+        }
     }
 
     private void validateExistingReadme(Blueprint blueprint, BlueprintVersion blueprintVersion) {
