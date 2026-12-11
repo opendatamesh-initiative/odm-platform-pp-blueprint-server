@@ -6,6 +6,7 @@ import org.opendatamesh.platform.pp.blueprint.blueprint.entities.Blueprint;
 import org.opendatamesh.platform.pp.blueprint.blueprint.entities.BlueprintRepo;
 import org.opendatamesh.platform.pp.blueprint.blueprint.entities.BlueprintRepoProviderType;
 import org.opendatamesh.platform.pp.blueprint.blueprintversion.entities.BlueprintVersion;
+import org.opendatamesh.platform.pp.blueprint.blueprintversion.entities.ManifestSpec;
 import org.opendatamesh.platform.pp.blueprint.manifest.model.Manifest;
 import org.opendatamesh.platform.pp.blueprint.manifest.model.ManifestProtectedResource;
 import org.opendatamesh.platform.pp.blueprint.manifest.model.instantiation.ManifestTargetRepository;
@@ -269,6 +270,42 @@ class EvaluateProtectedResourcesIntegrityTest {
 
         assertThat(presenter.infrastructure).isTrue();
         assertThat(presenter.message).contains("the blueprint repository is not configured");
+        assertThat(gitPort.refs).isEmpty();
+    }
+
+    /**
+     * Feature: Lasting protected-resources integrity (BDMD-5491)
+     *
+     * Scenario: A documentation-only Blueprint version is not applicable
+     *   Given a recorded documentation-only blueprint version (no manifest, blueprint without Git repository)
+     *   And the data product version has blueprint lineage for that version
+     *   When integrity is evaluated
+     *   Then the outcome is not applicable, never a failure
+     *   And neither the manifest nor Git is read
+     */
+    @Test
+    void whenDocumentationOnlyVersionThenNotApplicable() {
+        BlueprintVersion version = new BlueprintVersion();
+        version.setSpec(ManifestSpec.ODM_BLUEPRINT_DOCUMENTATION.getSpec());
+        version.setSpecVersion(ManifestSpec.ODM_BLUEPRINT_DOCUMENTATION_SPEC_VERSION);
+        version.setBlueprint(new Blueprint());
+        RecordingPersistencyPort persistency = new RecordingPersistencyPort(version, new Manifest());
+        CapturingPresenter presenter = new CapturingPresenter();
+        RecordingGitPort gitPort = new RecordingGitPort(null);
+        new EvaluateProtectedResourcesIntegrity(
+                command(ROOT_LOCATOR, "root-tag", List.of(), List.of()),
+                presenter,
+                persistency,
+                gitPort,
+                instantiatePort(Map.of()),
+                new EvaluateProtectedResourcesIntegrityDigestOutboundPortImpl()
+        ).execute();
+
+        assertThat(presenter.passed).isFalse();
+        assertThat(presenter.failed).isFalse();
+        assertThat(presenter.infrastructure).isFalse();
+        assertThat(presenter.message).contains("documentation only");
+        assertThat(persistency.readManifests).isEmpty();
         assertThat(gitPort.refs).isEmpty();
     }
 

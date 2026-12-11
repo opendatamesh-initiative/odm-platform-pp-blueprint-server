@@ -25,6 +25,12 @@ public class BlueprintVersionShort extends VersionedEntity {
     @Column(name = "tag")
     private String tag;
 
+    @Column(name = "spec")
+    private String spec;
+
+    @Column(name = "spec_version")
+    private String specVersion;
+
     @Column(name = "version_number")
     private String versionNumber;
 
@@ -97,6 +103,22 @@ public class BlueprintVersionShort extends VersionedEntity {
         this.tag = tag;
     }
     
+    public String getSpec() {
+        return spec;
+    }
+
+    public void setSpec(String spec) {
+        this.spec = spec;
+    }
+
+    public String getSpecVersion() {
+        return specVersion;
+    }
+
+    public void setSpecVersion(String specVersion) {
+        this.specVersion = specVersion;
+    }
+
     public String getVersionNumber() {
         return versionNumber;
     }

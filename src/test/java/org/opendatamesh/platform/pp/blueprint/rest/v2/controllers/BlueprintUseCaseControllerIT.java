@@ -421,14 +421,13 @@ public class BlueprintUseCaseControllerIT extends BlueprintApplicationIT {
     }
 
     /**
-     * BDMD-5491 — Register a documentation-only blueprint (no repository) with a README
-     * Then the response is 201 and GET returns the README and no repository
+     * BDMD-5491 — Register a documentation-only blueprint (no repository)
+     * Then the response is 201 and GET returns no repository
      */
     @Test
-    public void whenRegisterDocumentationOnlyBlueprintThenReturn201AndGetShowsReadme() {
-        String namePrefix = "whenRegisterDocumentationOnlyBlueprintThenReturn201AndGetShowsReadme";
+    public void whenRegisterDocumentationOnlyBlueprintThenReturn201() {
+        String namePrefix = "whenRegisterDocumentationOnlyBlueprintThenReturn201";
         BlueprintRes blueprint = documentationOnlyBlueprint(namePrefix, BlueprintTypeRes.BLUEPRINT);
-        blueprint.setReadme("# Legacy blueprint\n\nSome documentation.");
 
         ResponseEntity<RegisterBlueprintResponseRes> registered = register(blueprint);
 
@@ -436,12 +435,10 @@ public class BlueprintUseCaseControllerIT extends BlueprintApplicationIT {
         String blueprintUuid = registered.getBody().getBlueprint().getUuid();
         try {
             assertThat(registered.getBody().getBlueprint().getBlueprintRepo()).isNull();
-            assertThat(registered.getBody().getBlueprint().getReadme()).isEqualTo("# Legacy blueprint\n\nSome documentation.");
 
             BlueprintRes stored = getBlueprint(blueprintUuid);
             assertThat(stored.getBlueprintRepo()).isNull();
             assertThat(stored.getBlueprintType()).isEqualTo(BlueprintTypeRes.BLUEPRINT);
-            assertThat(stored.getReadme()).isEqualTo("# Legacy blueprint\n\nSome documentation.");
         } finally {
             rest.delete(apiUrl(RoutesV2.BLUEPRINTS, "/" + blueprintUuid));
         }
@@ -463,7 +460,6 @@ public class BlueprintUseCaseControllerIT extends BlueprintApplicationIT {
             BlueprintRes stored = getBlueprint(blueprintUuid);
             assertThat(stored.getBlueprintType()).isEqualTo(BlueprintTypeRes.MODULE);
             assertThat(stored.getBlueprintRepo()).isNull();
-            assertThat(stored.getReadme()).isNull();
         } finally {
             rest.delete(apiUrl(RoutesV2.BLUEPRINTS, "/" + blueprintUuid));
         }
@@ -515,68 +511,28 @@ public class BlueprintUseCaseControllerIT extends BlueprintApplicationIT {
     }
 
     /**
-     * BDMD-5491 — Update a documentation-only blueprint without a repository; README semantics
-     * (null keeps, other value replaces, empty string clears)
+     * BDMD-5491 — Update a documentation-only blueprint without a repository
+     * Then the documentation fields are updated and the blueprint stays without repository
      */
     @Test
-    public void whenUpdateDocumentationOnlyBlueprintThenReadmeKeptReplacedAndCleared() {
-        String namePrefix = "whenUpdateDocumentationOnlyBlueprintThenReadmeKeptReplacedAndCleared";
-        BlueprintRes blueprint = documentationOnlyBlueprint(namePrefix, BlueprintTypeRes.BLUEPRINT);
-        blueprint.setReadme("initial readme");
-        ResponseEntity<RegisterBlueprintResponseRes> registered = register(blueprint);
+    public void whenUpdateDocumentationOnlyBlueprintWithoutRepoThenStaysDocumentationOnly() {
+        String namePrefix = "whenUpdateDocumentationOnlyBlueprintWithoutRepoThenStaysDocumentationOnly";
+        ResponseEntity<RegisterBlueprintResponseRes> registered =
+                register(documentationOnlyBlueprint(namePrefix, BlueprintTypeRes.BLUEPRINT));
         assertThat(registered.getStatusCode()).isEqualTo(HttpStatus.CREATED);
         String blueprintUuid = registered.getBody().getBlueprint().getUuid();
 
         try {
-            BlueprintUpdateDocumentationFieldsCommandRes keep = updateCommand(blueprintUuid, namePrefix + "-display-1", null);
-            ResponseEntity<UpdateBlueprintDocumentationFieldsResponseRes> kept = update(keep);
-            assertThat(kept.getStatusCode()).isEqualTo(HttpStatus.OK);
-            assertThat(kept.getBody().getBlueprint().getDisplayName()).isEqualTo(namePrefix + "-display-1");
-            assertThat(kept.getBody().getBlueprint().getBlueprintRepo()).isNull();
-            assertThat(getBlueprint(blueprintUuid).getReadme()).isEqualTo("initial readme");
+            ResponseEntity<UpdateBlueprintDocumentationFieldsResponseRes> updated =
+                    update(updateCommand(blueprintUuid, namePrefix + "-display-1"));
+            assertThat(updated.getStatusCode()).isEqualTo(HttpStatus.OK);
+            assertThat(updated.getBody().getBlueprint().getDisplayName()).isEqualTo(namePrefix + "-display-1");
+            assertThat(updated.getBody().getBlueprint().getBlueprintRepo()).isNull();
 
-            ResponseEntity<UpdateBlueprintDocumentationFieldsResponseRes> replaced =
-                    update(updateCommand(blueprintUuid, namePrefix + "-display-2", "replaced readme"));
-            assertThat(replaced.getStatusCode()).isEqualTo(HttpStatus.OK);
-            assertThat(replaced.getBody().getBlueprint().getReadme()).isEqualTo("replaced readme");
-            assertThat(getBlueprint(blueprintUuid).getReadme()).isEqualTo("replaced readme");
-
-            ResponseEntity<UpdateBlueprintDocumentationFieldsResponseRes> cleared =
-                    update(updateCommand(blueprintUuid, namePrefix + "-display-3", ""));
-            assertThat(cleared.getStatusCode()).isEqualTo(HttpStatus.OK);
-            assertThat(cleared.getBody().getBlueprint().getReadme()).isNull();
             BlueprintRes after = getBlueprint(blueprintUuid);
-            assertThat(after.getReadme()).isNull();
             assertThat(after.getBlueprintRepo()).isNull();
-            assertThat(after.getDisplayName()).isEqualTo(namePrefix + "-display-3");
-        } finally {
-            rest.delete(apiUrl(RoutesV2.BLUEPRINTS, "/" + blueprintUuid));
-        }
-    }
-
-    /**
-     * BDMD-5491 — README on a Git-backed blueprint: set through update, repository untouched
-     */
-    @Test
-    public void whenUpdateReadmeOfBlueprintWithRepoThenReadmeSetAndRepoUnchanged() {
-        String namePrefix = "whenUpdateReadmeOfBlueprintWithRepoThenReadmeSetAndRepoUnchanged";
-        ResponseEntity<RegisterBlueprintResponseRes> registered = register(validBlueprintWithRepo(namePrefix));
-        assertThat(registered.getStatusCode()).isEqualTo(HttpStatus.CREATED);
-        String blueprintUuid = registered.getBody().getBlueprint().getUuid();
-
-        try {
-            BlueprintRes before = getBlueprint(blueprintUuid);
-            assertThat(before.getReadme()).isNull();
-
-            ResponseEntity<UpdateBlueprintDocumentationFieldsResponseRes> post =
-                    update(updateCommand(blueprintUuid, namePrefix + "-display", "catalog overview"));
-
-            assertThat(post.getStatusCode()).isEqualTo(HttpStatus.OK);
-            BlueprintRes after = getBlueprint(blueprintUuid);
-            assertThat(after.getReadme()).isEqualTo("catalog overview");
-            assertThat(after.getBlueprintRepo())
-                    .usingRecursiveComparison()
-                    .isEqualTo(before.getBlueprintRepo());
+            assertThat(after.getDisplayName()).isEqualTo(namePrefix + "-display-1");
+            assertThat(after.getDescription()).isEqualTo(namePrefix + "-display-1-description");
         } finally {
             rest.delete(apiUrl(RoutesV2.BLUEPRINTS, "/" + blueprintUuid));
         }
@@ -588,14 +544,13 @@ public class BlueprintUseCaseControllerIT extends BlueprintApplicationIT {
     @Test
     public void whenUpdateDocumentationOnlyBlueprintWithRepoThenRepoLinked() {
         String namePrefix = "whenUpdateDocumentationOnlyBlueprintWithRepoThenRepoLinked";
-        BlueprintRes blueprint = documentationOnlyBlueprint(namePrefix, BlueprintTypeRes.BLUEPRINT);
-        blueprint.setReadme("doc only readme");
-        ResponseEntity<RegisterBlueprintResponseRes> registered = register(blueprint);
+        ResponseEntity<RegisterBlueprintResponseRes> registered =
+                register(documentationOnlyBlueprint(namePrefix, BlueprintTypeRes.BLUEPRINT));
         assertThat(registered.getStatusCode()).isEqualTo(HttpStatus.CREATED);
         String blueprintUuid = registered.getBody().getBlueprint().getUuid();
 
         try {
-            BlueprintUpdateDocumentationFieldsCommandRes command = updateCommand(blueprintUuid, namePrefix + "-display", null);
+            BlueprintUpdateDocumentationFieldsCommandRes command = updateCommand(blueprintUuid, namePrefix + "-display");
             command.setBlueprintRepo(updateRepo("/template"));
 
             ResponseEntity<UpdateBlueprintDocumentationFieldsResponseRes> post = update(command);
@@ -605,7 +560,6 @@ public class BlueprintUseCaseControllerIT extends BlueprintApplicationIT {
             assertThat(after.getBlueprintRepo()).isNotNull();
             assertThat(after.getBlueprintRepo().getExternalIdentifier()).isEqualTo("ext-id-linked");
             assertThat(after.getBlueprintRepo().getDescriptorTemplatePath()).isEqualTo("/template");
-            assertThat(after.getReadme()).isEqualTo("doc only readme");
         } finally {
             rest.delete(apiUrl(RoutesV2.BLUEPRINTS, "/" + blueprintUuid));
         }
@@ -626,7 +580,7 @@ public class BlueprintUseCaseControllerIT extends BlueprintApplicationIT {
         String blueprintUuid = registered.getBody().getBlueprint().getUuid();
 
         try {
-            BlueprintUpdateDocumentationFieldsCommandRes command = updateCommand(blueprintUuid, namePrefix + "-display", null);
+            BlueprintUpdateDocumentationFieldsCommandRes command = updateCommand(blueprintUuid, namePrefix + "-display");
             command.setBlueprintRepo(updateRepo(null));
 
             ResponseEntity<String> response = rest.postForEntity(
@@ -652,12 +606,11 @@ public class BlueprintUseCaseControllerIT extends BlueprintApplicationIT {
         return blueprint;
     }
 
-    private static BlueprintUpdateDocumentationFieldsCommandRes updateCommand(String blueprintUuid, String displayName, String readme) {
+    private static BlueprintUpdateDocumentationFieldsCommandRes updateCommand(String blueprintUuid, String displayName) {
         BlueprintUpdateDocumentationFieldsCommandRes command = new BlueprintUpdateDocumentationFieldsCommandRes();
         command.setUuid(blueprintUuid);
         command.setDisplayName(displayName);
         command.setDescription(displayName + "-description");
-        command.setReadme(readme);
         return command;
     }
 

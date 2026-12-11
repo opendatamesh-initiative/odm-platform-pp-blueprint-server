@@ -3,6 +3,7 @@ package org.opendatamesh.platform.pp.blueprint.rest.v2.controllers;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
+import org.opendatamesh.platform.pp.blueprint.manifest.ManifestYamlTestSupport;
 import org.opendatamesh.platform.pp.blueprint.rest.v2.BlueprintApplicationIT;
 import org.opendatamesh.platform.pp.blueprint.rest.v2.RoutesV2;
 import org.opendatamesh.platform.pp.blueprint.rest.v2.resources.blueprint.BlueprintTypeRes;
@@ -11,12 +12,16 @@ import org.opendatamesh.platform.pp.blueprint.rest.v2.resources.blueprint.Bluepr
 import org.opendatamesh.platform.pp.blueprint.rest.v2.resources.blueprint.BlueprintRes;
 import org.opendatamesh.platform.pp.blueprint.rest.v2.resources.blueprintversion.BlueprintVersionRes;
 import org.opendatamesh.platform.pp.blueprint.rest.v2.resources.blueprintversion.BlueprintVersionShortRes;
+import org.opendatamesh.platform.pp.blueprint.rest.v2.resources.blueprintversion.usecases.publish.PublishBlueprintVersionCommandRes;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 
 import java.io.IOException;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -406,6 +411,112 @@ ResponseEntity<BlueprintRes> blueprintResponse = rest.postForEntity(
         } finally {
             rest.delete(apiUrl(RoutesV2.BLUEPRINTS, "/" + blueprintUuid));
         }
+    }
+
+    /**
+     * Feature: Search blueprint versions returns the version kind (BDMD-5491)
+     * Given a documentation-only version published for a blueprint without a repository
+     * And a version published from a manifest for a blueprint with a repository
+     * When the client sends GET to "/api/v2/pp/blueprint/blueprints-versions" with a search matching both
+     * Then the response status is 200
+     * And each row carries its spec and specVersion
+     */
+    @Test
+    public void whenSearchBlueprintVersionsThenRowsCarrySpecAndSpecVersion() throws IOException {
+        String token = "kind" + UUID.randomUUID().toString().substring(0, 8);
+        String docOnlyBlueprintUuid = createBlueprintForSearch(token + "-doc", null);
+        String gitBlueprintUuid = createBlueprintForSearch(token + "-git", buildRepoForSearch());
+        try {
+            PublishBlueprintVersionCommandRes docOnly = publishCommandForSearch(docOnlyBlueprintUuid, token + "-doc-version");
+            docOnly.getBlueprintVersion().setReadme("# Documentation");
+            docOnly.getBlueprintVersion().setVersionNumber("1.0.0");
+            assertThat(rest.postForEntity(apiUrl(RoutesV2.BLUEPRINT_VERSIONS_PUBLISH), new HttpEntity<>(docOnly),
+                    String.class).getStatusCode()).isEqualTo(HttpStatus.CREATED);
+
+            PublishBlueprintVersionCommandRes git = publishCommandForSearch(gitBlueprintUuid, token + "-git-version");
+            git.getBlueprintVersion().setReadme("readme");
+            git.getBlueprintVersion().setTag("v1.0.0");
+            git.getBlueprintVersion().setSpec("odm-blueprint-manifest");
+            git.getBlueprintVersion().setSpecVersion("1.0.0");
+            git.getBlueprintVersion().setContent(ManifestYamlTestSupport.readYamlTreeFromClasspath(
+                    "/manifest/example-2.1-monorepo-no-composition.yaml"));
+            assertThat(rest.postForEntity(apiUrl(RoutesV2.BLUEPRINT_VERSIONS_PUBLISH), new HttpEntity<>(git),
+                    String.class).getStatusCode()).isEqualTo(HttpStatus.CREATED);
+
+            ResponseEntity<JsonNode> response = rest.exchange(
+                    apiUrl(RoutesV2.BLUEPRINT_VERSIONS) + "?search=" + token,
+                    HttpMethod.GET,
+                    null,
+                    JsonNode.class
+            );
+
+            assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+            assertThat(response.getBody().get("totalElements").asInt()).isEqualTo(2);
+            Map<String, BlueprintVersionShortRes> rowsByName = new HashMap<>();
+            for (JsonNode row : response.getBody().get("content")) {
+                BlueprintVersionShortRes shortRes = objectMapper.treeToValue(row, BlueprintVersionShortRes.class);
+                rowsByName.put(shortRes.getName(), shortRes);
+            }
+            BlueprintVersionShortRes docOnlyRow = rowsByName.get(token + "-doc-version");
+            assertThat(docOnlyRow.getSpec()).isEqualTo("odm-blueprint-documentation");
+            assertThat(docOnlyRow.getSpecVersion()).isEqualTo("1.0.0");
+            assertThat(docOnlyRow.getTag()).isNull();
+            BlueprintVersionShortRes gitRow = rowsByName.get(token + "-git-version");
+            assertThat(gitRow.getSpec()).isEqualTo("odm-blueprint-manifest");
+            assertThat(gitRow.getSpecVersion()).isEqualTo("1.0.0");
+            assertThat(gitRow.getTag()).isEqualTo("v1.0.0");
+        } finally {
+            rest.delete(apiUrl(RoutesV2.BLUEPRINTS, "/" + docOnlyBlueprintUuid));
+            rest.delete(apiUrl(RoutesV2.BLUEPRINTS, "/" + gitBlueprintUuid));
+        }
+    }
+
+    private String createBlueprintForSearch(String name, BlueprintRes.BlueprintRepoRes blueprintRepo) {
+        BlueprintRes blueprint = new BlueprintRes();
+        blueprint.setName(name + "-bp");
+        blueprint.setDisplayName(name + "-display");
+        blueprint.setDescription(name + "-description");
+        blueprint.setBlueprintType(BlueprintTypeRes.BLUEPRINT);
+        blueprint.setBlueprintRepo(blueprintRepo);
+        ResponseEntity<BlueprintRes> response = rest.postForEntity(
+                apiUrl(RoutesV2.BLUEPRINTS),
+                new HttpEntity<>(blueprint),
+                BlueprintRes.class
+        );
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        return response.getBody().getUuid();
+    }
+
+    private PublishBlueprintVersionCommandRes publishCommandForSearch(String blueprintUuid, String versionName) {
+        PublishBlueprintVersionCommandRes command = new PublishBlueprintVersionCommandRes();
+        PublishBlueprintVersionCommandRes.BlueprintVersion blueprintVersion = new PublishBlueprintVersionCommandRes.BlueprintVersion();
+        blueprintVersion.setName(versionName);
+        blueprintVersion.setDescription("release notes");
+        blueprintVersion.setCreatedBy("it-created-by");
+        PublishBlueprintVersionCommandRes.BlueprintVersion.Blueprint blueprintRef =
+                new PublishBlueprintVersionCommandRes.BlueprintVersion.Blueprint();
+        blueprintRef.setUuid(blueprintUuid);
+        blueprintVersion.setBlueprint(blueprintRef);
+        command.setBlueprintVersion(blueprintVersion);
+        return command;
+    }
+
+    private BlueprintRes.BlueprintRepoRes buildRepoForSearch() {
+        BlueprintRes.BlueprintRepoRes repo = new BlueprintRes.BlueprintRepoRes();
+        repo.setExternalIdentifier("ext-id");
+        repo.setName("repo-name");
+        repo.setDescription("repo-desc");
+        repo.setManifestRootPath("/manifest");
+        repo.setDescriptorTemplatePath("/template");
+        repo.setReadmePath("/readme");
+        repo.setRemoteUrlHttp("https://github.com/org/repo.git");
+        repo.setRemoteUrlSsh("git@github.com:org/repo.git");
+        repo.setDefaultBranch("main");
+        repo.setProviderType(BlueprintRepoProviderTypeRes.GITHUB);
+        repo.setProviderBaseUrl("https://github.com");
+        repo.setOwnerId("org");
+        repo.setOwnerType(BlueprintRepoOwnerTypeRes.ORGANIZATION);
+        return repo;
     }
 
     /**

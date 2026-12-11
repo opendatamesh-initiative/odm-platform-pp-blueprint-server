@@ -11,10 +11,22 @@ public class PublishBlueprintVersionCommandRes {
     public static class BlueprintVersion {
         private String name;
         private String description;
+        @Schema(description = "The readme of the blueprint version. Required for documentation-only blueprints "
+                + "(without a repository), and for Git blueprints whose repository declares a readmePath")
         private String readme;
+        @Schema(description = "The Git tag of the version. Ignored for documentation-only blueprints (stored as null)")
         private String tag;
+        @Schema(description = "The manifest specification. Ignored for documentation-only blueprints: the server sets "
+                + "odm-blueprint-documentation")
         private String spec;
+        @Schema(description = "The manifest specification version. Ignored for documentation-only blueprints: the server sets 1.0.0")
         private String specVersion;
+        @Schema(description = "The version number (semantic version MAJOR.MINOR.PATCH, optional pre-release and build). "
+                + "Used only for documentation-only blueprints (without a repository), where it is required. "
+                + "Ignored for Git blueprints: the version number is read from the manifest")
+        private String versionNumber;
+        @Schema(description = "The manifest content. For documentation-only blueprints it must be omitted or an empty object "
+                + "(the server stores an empty object)")
         private JsonNode content;
         private String createdBy;
         private Blueprint blueprint;
@@ -88,6 +100,14 @@ public class PublishBlueprintVersionCommandRes {
             this.specVersion = specVersion;
         }
         
+        public String getVersionNumber() {
+            return versionNumber;
+        }
+
+        public void setVersionNumber(String versionNumber) {
+            this.versionNumber = versionNumber;
+        }
+
         public JsonNode getContent() {
             return content;
         }

@@ -91,7 +91,6 @@ public class BlueprintUseCasesService {
                 command.getUuid(),
                 command.getDisplayName(),
                 command.getDescription(),
-                command.getReadme(),
                 blueprintRepo,
                 labels
         );

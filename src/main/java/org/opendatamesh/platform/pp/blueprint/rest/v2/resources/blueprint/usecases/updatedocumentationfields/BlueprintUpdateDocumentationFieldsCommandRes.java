@@ -19,9 +19,6 @@ public class BlueprintUpdateDocumentationFieldsCommandRes {
     @Schema(description = "The description of the blueprint")
     private String description;
 
-    @Schema(description = "Markdown README of the blueprint. Omit (null) to keep the current README; send an empty string to clear it; any other value replaces it.")
-    private String readme;
-
     @Schema(description = "When present, replaces the nested repository configuration entirely (must be complete). "
             + "Omit (null) to keep the current repository; a documentation-only blueprint stays without repository. "
             + "Removing an existing repository is not supported.")
@@ -52,14 +49,6 @@ public class BlueprintUpdateDocumentationFieldsCommandRes {
 
     public void setDescription(String description) {
         this.description = description;
-    }
-
-    public String getReadme() {
-        return readme;
-    }
-
-    public void setReadme(String readme) {
-        this.readme = readme;
     }
 
     public BlueprintRepo getBlueprintRepo() {
