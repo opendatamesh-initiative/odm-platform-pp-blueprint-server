@@ -38,6 +38,7 @@ import org.opendatamesh.platform.pp.blueprint.rest.v2.resources.blueprintversion
 import org.opendatamesh.platform.pp.blueprint.rest.v2.resources.blueprintversion.usecases.updatedataproduct.UpdateDataProductTargetResultRes;
 import org.opendatamesh.platform.pp.blueprint.rest.v2.resources.gitproviders.RepositoryRes;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.data.domain.PageImpl;
 import org.springframework.http.*;
 
 import java.io.File;
@@ -75,8 +76,15 @@ public class BlueprintUpdateDataProductControllerIT extends BlueprintApplication
             "instantiate/source-repo/docs/architecture.md",
             "instantiate/source-repo/scripts/bootstrap.sh");
 
+    private static final String MONOREPO_TARGET_REPOSITORY = "dp-repo";
+
     @Autowired
     private GitProviderFactoryMock gitProviderFactoryMock;
+
+    /** Root target repository state used by {@code stubUpdateHappyPath}; tests may change it before calling the API. */
+    private RootRepositoryState rootRepository;
+    /** Target repositories whose clone fails. */
+    private final Set<String> unreadableRepositories = new HashSet<>();
 
     @BeforeEach
     @AfterEach
@@ -96,7 +104,7 @@ public class BlueprintUpdateDataProductControllerIT extends BlueprintApplication
         writeSourceBlueprintFiles(sourceDir);
         Files.writeString(targetDir.resolve("from-checkpoint.txt"), "baseline");
         BlueprintPair context = createBlueprintWithVersions("mesh-dp", "1.0.0", "2.0.0");
-        GitOperation mockGitOperation = stubUpdateHappyPath(sourceDir, targetDir);
+        GitOperation mockGitOperation = stubUpdateHappyPath(context.blueprintName(), sourceDir, targetDir);
 
         ResponseEntity<UpdateDataProductResultRes> response = rest.exchange(
                 apiUrl(RoutesV2.BLUEPRINT_VERSIONS_UPDATE_DATA_PRODUCT),
@@ -115,12 +123,18 @@ public class BlueprintUpdateDataProductControllerIT extends BlueprintApplication
         assertThat(response.getBody().getResults().getFirst().getContentUnchanged()).isFalse();
         assertThat(response.getBody().getWarnings()).isEmpty();
 
+        // Source at its release tag; checkpoint resolution reads the descriptor on the integration branch
+        // and at the only checkpoint tag (it matches); then the target is opened at that checkpoint.
         ArgumentCaptor<RepositoryPointer> pointerCaptor = ArgumentCaptor.forClass(RepositoryPointer.class);
-        verify(mockGitOperation, times(2)).readRepository(any(), pointerCaptor.capture(), any());
+        verify(mockGitOperation, times(4)).readRepository(any(), pointerCaptor.capture(), any());
         assertThat(pointerCaptor.getAllValues().get(0)).isInstanceOf(RepositoryPointerTag.class);
         assertThat(pointerCaptor.getAllValues().get(0).getRefValue()).isEqualTo("v2.0.0");
-        assertThat(pointerCaptor.getAllValues().get(1)).isInstanceOf(RepositoryPointerTag.class);
-        assertThat(pointerCaptor.getAllValues().get(1).getRefValue()).isEqualTo("blueprint-v1.0.0");
+        assertThat(pointerCaptor.getAllValues().get(1)).isInstanceOf(RepositoryPointerBranch.class);
+        assertThat(pointerCaptor.getAllValues().get(1).getRefValue()).isEqualTo("main");
+        assertThat(pointerCaptor.getAllValues().get(2)).isInstanceOf(RepositoryPointerTag.class);
+        assertThat(pointerCaptor.getAllValues().get(2).getRefValue()).isEqualTo("blueprint-v1.0.0");
+        assertThat(pointerCaptor.getAllValues().get(3)).isInstanceOf(RepositoryPointerTag.class);
+        assertThat(pointerCaptor.getAllValues().get(3).getRefValue()).isEqualTo("blueprint-v1.0.0");
         verify(mockGitOperation).createAndCheckoutBranch(eq(targetDir.toFile()), eq("update/blueprint-v2.0.0"));
         verify(mockGitOperation).pushBranch(eq(targetDir.toFile()), eq("update/blueprint-v2.0.0"));
         verify(mockGitOperation).pushTag(eq(targetDir.toFile()), eq("blueprint-v2.0.0"));
@@ -133,7 +147,7 @@ public class BlueprintUpdateDataProductControllerIT extends BlueprintApplication
     void whenUpdateWithPullRequestThenReturnWebUrl(@TempDir Path sourceDir, @TempDir Path targetDir) throws Exception {
         writeSourceBlueprintFiles(sourceDir);
         BlueprintPair context = createBlueprintWithVersions("mesh-dp", "1.0.0", "2.0.0");
-        stubUpdateHappyPath(sourceDir, targetDir);
+        stubUpdateHappyPath(context.blueprintName(), sourceDir, targetDir);
         GitProvider mockGitProvider = gitProviderFactoryMock.getMockGitProvider();
         PullRequest pullRequest = new PullRequest();
         pullRequest.setWebUrl("https://github.com/org/dp-repo/pull/42");
@@ -164,7 +178,7 @@ public class BlueprintUpdateDataProductControllerIT extends BlueprintApplication
             throws Exception {
         writeSourceBlueprintFiles(sourceDir);
         BlueprintPair context = createBlueprintWithVersions("mesh-dp", "1.0.0", "2.0.0");
-        stubUpdateHappyPath(sourceDir, targetDir);
+        stubUpdateHappyPath(context.blueprintName(), sourceDir, targetDir);
         GitProvider mockGitProvider = gitProviderFactoryMock.getMockGitProvider();
         PullRequest pullRequest = new PullRequest();
         pullRequest.setWebUrl("https://github.com/org/dp-repo/pull/7");
@@ -188,7 +202,7 @@ public class BlueprintUpdateDataProductControllerIT extends BlueprintApplication
         writeSourceBlueprintFiles(sourceDir);
         BlueprintPair context = createBlueprintWithVersions("mesh-dp", "1.0.0", "2.0.0");
         AtomicReference<Commit> commitRef = new AtomicReference<>();
-        stubUpdateHappyPath(sourceDir, targetDir, commitRef);
+        stubUpdateHappyPath(context.blueprintName(), sourceDir, targetDir, commitRef);
 
         ResponseEntity<UpdateDataProductResultRes> response = rest.exchange(
                 apiUrl(RoutesV2.BLUEPRINT_VERSIONS_UPDATE_DATA_PRODUCT),
@@ -217,7 +231,7 @@ public class BlueprintUpdateDataProductControllerIT extends BlueprintApplication
         JsonNode manifest = manifestPolyrepoNoComposition();
         BlueprintPair context = createBlueprintWithVersions("split-stack", "1.0.0", "2.0.0", manifest, manifest);
 
-        GitOperation mockGitOperation = stubUpdateHappyPath(List.of(sourceDir), infraTarget, appTarget);
+        GitOperation mockGitOperation = stubPolyrepoUpdateHappyPath(context.blueprintName(), sourceDir, infraTarget, appTarget);
         GitProvider mockGitProvider = gitProviderFactoryMock.getMockGitProvider();
         when(mockGitProvider.createPullRequest(any(), any()))
                 .thenThrow(new GitClientException(400, "cannot open PR"));
@@ -242,7 +256,7 @@ public class BlueprintUpdateDataProductControllerIT extends BlueprintApplication
             @TempDir Path targetDir) throws Exception {
         writeSourceBlueprintFiles(sourceDir);
         BlueprintPair context = createBlueprintWithVersions("mesh-dp", "1.0.0", "2.0.0");
-        stubUpdateHappyPath(sourceDir, targetDir);
+        stubUpdateHappyPath(context.blueprintName(), sourceDir, targetDir);
         GitProvider mockGitProvider = gitProviderFactoryMock.getMockGitProvider();
         when(mockGitProvider.createPullRequest(any(), any()))
                 .thenThrow(new GitClientException(400, "cannot open PR"));
@@ -403,23 +417,382 @@ public class BlueprintUpdateDataProductControllerIT extends BlueprintApplication
         }
     }
 
+    /**
+     * BDMD-5492 — Parameters-only update.
+     * Given a data product rendered from blueprint 1.0.0, whose checkpoint blueprint-v1.0.0 is on main
+     * When update-data-product is called with next version equal to current version and new parameters
+     * Then the target is opened at blueprint-v1.0.0, re-rendered with the new parameters,
+     * tagged blueprint-v1.0.0-r2 on update/blueprint-v1.0.0-r2, and the pull request says it changes parameters
+     */
     @Test
-    void whenCurrentAndNextEqualThenReturn400() throws Exception {
+    void whenCurrentAndNextEqualThenParametersOnlyUpdateCreatesNextRevision(
+            @TempDir Path sourceDir, @TempDir Path targetDir) throws Exception {
+        writeSourceBlueprintFiles(sourceDir);
         BlueprintPair context = createBlueprintWithVersions("mesh-dp", "1.0.0", "2.0.0");
-        UpdateDataProductCommandRes request = buildUpdateRequest(context.blueprintName, false, null);
-        request.setNextVersionNumber("1.0.0");
+        AtomicReference<Commit> commitRef = new AtomicReference<>();
+        GitOperation mockGitOperation = stubUpdateHappyPath(context.blueprintName(), sourceDir, targetDir, commitRef);
+        GitProvider mockGitProvider = gitProviderFactoryMock.getMockGitProvider();
+        PullRequest pullRequest = new PullRequest();
+        pullRequest.setWebUrl("https://github.com/org/dp-repo/pull/77");
+        when(mockGitProvider.createPullRequest(any(), any())).thenReturn(pullRequest);
+        UpdateDataProductCommandRes request = buildParametersOnlyRequest(context.blueprintName(), "main", 30);
+
+        ResponseEntity<UpdateDataProductResultRes> response = rest.exchange(
+                apiUrl(RoutesV2.BLUEPRINT_VERSIONS_UPDATE_DATA_PRODUCT),
+                HttpMethod.POST,
+                new HttpEntity<>(request, jsonHeaders()),
+                UpdateDataProductResultRes.class);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        UpdateDataProductTargetResultRes result = response.getBody().getResults().getFirst();
+        assertThat(result.getCheckpointTag()).isEqualTo("blueprint-v1.0.0-r2");
+        assertThat(result.getUpdateBranchName()).isEqualTo("update/blueprint-v1.0.0-r2");
+        assertThat(result.getPullRequestWebUrl()).isEqualTo("https://github.com/org/dp-repo/pull/77");
+        assertThat(response.getBody().getWarnings()).isEmpty();
+
+        assertThat(openedCheckpoints(mockGitOperation, MONOREPO_TARGET_REPOSITORY)).last().isEqualTo("blueprint-v1.0.0");
+        verify(mockGitOperation).createAndCheckoutBranch(eq(targetDir.toFile()), eq("update/blueprint-v1.0.0-r2"));
+        verify(mockGitOperation).pushBranch(eq(targetDir.toFile()), eq("update/blueprint-v1.0.0-r2"));
+        verify(mockGitOperation).pushTag(eq(targetDir.toFile()), eq("blueprint-v1.0.0-r2"));
+
+        String title = "Change blueprint parameters (blueprint %s@1.0.0, checkpoint blueprint-v1.0.0-r2)"
+                .formatted(context.blueprintName());
+        assertThat(commitRef.get().getMessage()).isEqualTo(title);
+        ArgumentCaptor<CreatePullRequest> prCaptor = ArgumentCaptor.forClass(CreatePullRequest.class);
+        verify(mockGitProvider).createPullRequest(any(), prCaptor.capture());
+        assertThat(prCaptor.getValue().getTitle()).isEqualTo(title);
+        assertThat(prCaptor.getValue().getBody())
+                .isEqualTo("Automated blueprint parameters change from checkpoint blueprint-v1.0.0 to blueprint-v1.0.0-r2.");
+        assertThat(prCaptor.getValue().getSourceBranch()).isEqualTo("update/blueprint-v1.0.0-r2");
+        assertThat(prCaptor.getValue().getTargetBranch()).isEqualTo("main");
+
+        JsonNode renderedBlueprint = OBJECT_MAPPER.readTree(targetDir.resolve("templates/descriptor.json").toFile())
+                .path("blueprint");
+        assertThat(renderedBlueprint.path("blueprintVersionNumber").asText()).isEqualTo("1.0.0");
+        assertThat(renderedBlueprint.path("parameters").path("retentionDays").asInt()).isEqualTo(30);
+
+        deleteCreatedBlueprint(context.blueprintUuid);
+    }
+
+    /**
+     * BDMD-5492 — An earlier parameters change was not merged.
+     * Given checkpoints blueprint-v1.0.0 (on the integration branch develop) and blueprint-v1.0.0-r2 (never merged)
+     * When the parameters are changed again from develop
+     * Then the update starts from blueprint-v1.0.0, creates blueprint-v1.0.0-r3, and warns that -r2 was skipped
+     */
+    @Test
+    void whenHigherRevisionIsNotOnBranchThenStartFromMergedCheckpointAndWarn(
+            @TempDir Path sourceDir, @TempDir Path targetDir) throws Exception {
+        writeSourceBlueprintFiles(sourceDir);
+        BlueprintPair context = createBlueprintWithVersions("mesh-dp", "1.0.0", "2.0.0");
+        GitOperation mockGitOperation = stubUpdateHappyPath(context.blueprintName(), sourceDir, targetDir);
+        rootRepository.blueprintByBranch.put("develop", rootRepository.blueprintByBranch.remove("main"));
+        rootRepository.blueprintByTag.put("blueprint-v1.0.0-r2",
+                blueprintBlock(context.blueprintName(), "1.0.0", "environment", "staging"));
+        UpdateDataProductCommandRes request = buildParametersOnlyRequest(context.blueprintName(), null, 30);
+        request.getTargetRepositories().getFirst().setBranch("develop");
+
+        ResponseEntity<UpdateDataProductResultRes> response = rest.exchange(
+                apiUrl(RoutesV2.BLUEPRINT_VERSIONS_UPDATE_DATA_PRODUCT),
+                HttpMethod.POST,
+                new HttpEntity<>(request, jsonHeaders()),
+                UpdateDataProductResultRes.class);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        UpdateDataProductTargetResultRes result = response.getBody().getResults().getFirst();
+        assertThat(result.getCheckpointTag()).isEqualTo("blueprint-v1.0.0-r3");
+        assertThat(result.getUpdateBranchName()).isEqualTo("update/blueprint-v1.0.0-r3");
+        assertThat(response.getBody().getWarnings()).containsExactly(
+                "Checkpoint 'blueprint-v1.0.0-r2' is not on 'develop' (update branch 'update/blueprint-v1.0.0-r2' "
+                        + "is open or was abandoned); this update starts from 'blueprint-v1.0.0'.");
+        // Branch develop, then -r2 (no match), then blueprint-v1.0.0 (match), then the target opened there.
+        assertThat(readPointers(mockGitOperation, MONOREPO_TARGET_REPOSITORY)).containsExactly(
+                "branch:develop", "tag:blueprint-v1.0.0-r2", "tag:blueprint-v1.0.0", "tag:blueprint-v1.0.0");
+        verify(mockGitOperation).pushTag(eq(targetDir.toFile()), eq("blueprint-v1.0.0-r3"));
+
+        deleteCreatedBlueprint(context.blueprintUuid);
+    }
+
+    /**
+     * BDMD-5492 — Version update after a merged parameters change.
+     * Given checkpoints blueprint-v1.0.0 and blueprint-v1.0.0-r2, and the -r2 render merged on main
+     * When the data product is updated from 1.0.0 to 2.0.0
+     * Then the update starts from blueprint-v1.0.0-r2, not from the first render
+     */
+    @Test
+    void whenVersionUpdateAfterMergedParametersChangeThenStartFromThatRevision(
+            @TempDir Path sourceDir, @TempDir Path targetDir) throws Exception {
+        writeSourceBlueprintFiles(sourceDir);
+        BlueprintPair context = createBlueprintWithVersions("mesh-dp", "1.0.0", "2.0.0");
+        GitOperation mockGitOperation = stubUpdateHappyPath(context.blueprintName(), sourceDir, targetDir);
+        ObjectNode mergedParametersChange = blueprintBlock(context.blueprintName(), "1.0.0", "environment", "staging");
+        rootRepository.blueprintByTag.put("blueprint-v1.0.0-r2", mergedParametersChange);
+        rootRepository.blueprintByBranch.put("main", mergedParametersChange);
+        GitProvider mockGitProvider = gitProviderFactoryMock.getMockGitProvider();
+        when(mockGitProvider.createPullRequest(any(), any())).thenReturn(new PullRequest());
+
+        ResponseEntity<UpdateDataProductResultRes> response = rest.exchange(
+                apiUrl(RoutesV2.BLUEPRINT_VERSIONS_UPDATE_DATA_PRODUCT),
+                HttpMethod.POST,
+                new HttpEntity<>(buildUpdateRequest(context.blueprintName, true, "main"), jsonHeaders()),
+                UpdateDataProductResultRes.class);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        UpdateDataProductTargetResultRes result = response.getBody().getResults().getFirst();
+        assertThat(result.getCheckpointTag()).isEqualTo("blueprint-v2.0.0");
+        assertThat(result.getUpdateBranchName()).isEqualTo("update/blueprint-v2.0.0");
+        assertThat(response.getBody().getWarnings()).isEmpty();
+        assertThat(readPointers(mockGitOperation, MONOREPO_TARGET_REPOSITORY)).containsExactly(
+                "branch:main", "tag:blueprint-v1.0.0-r2", "tag:blueprint-v1.0.0-r2");
+
+        ArgumentCaptor<CreatePullRequest> prCaptor = ArgumentCaptor.forClass(CreatePullRequest.class);
+        verify(mockGitProvider).createPullRequest(any(), prCaptor.capture());
+        assertThat(prCaptor.getValue().getTitle())
+                .isEqualTo("Update data product to blueprint %s@2.0.0".formatted(context.blueprintName()));
+        assertThat(prCaptor.getValue().getBody())
+                .isEqualTo("Automated update from blueprint checkpoint blueprint-v1.0.0-r2 to blueprint-v2.0.0.");
+
+        deleteCreatedBlueprint(context.blueprintUuid);
+    }
+
+    /**
+     * BDMD-5492 (D6) — A version update was abandoned.
+     * Given the root repository already has blueprint-v2.0.0 from an update to 2.0.0 that was never merged
+     * When the data product is updated from 1.0.0 to 2.0.0 again
+     * Then the new checkpoint is blueprint-v2.0.0-r2 on update/blueprint-v2.0.0-r2
+     */
+    @Test
+    void whenNextVersionCheckpointAlreadyExistsThenCreateNextRevision(
+            @TempDir Path sourceDir, @TempDir Path targetDir) throws Exception {
+        writeSourceBlueprintFiles(sourceDir);
+        BlueprintPair context = createBlueprintWithVersions("mesh-dp", "1.0.0", "2.0.0");
+        GitOperation mockGitOperation = stubUpdateHappyPath(context.blueprintName(), sourceDir, targetDir);
+        rootRepository.otherTagNames.addAll(List.of("blueprint-v2.0.0", "v1.0.0", "release-2"));
+
+        ResponseEntity<UpdateDataProductResultRes> response = rest.exchange(
+                apiUrl(RoutesV2.BLUEPRINT_VERSIONS_UPDATE_DATA_PRODUCT),
+                HttpMethod.POST,
+                new HttpEntity<>(buildUpdateRequest(context.blueprintName, false, null), jsonHeaders()),
+                UpdateDataProductResultRes.class);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        UpdateDataProductTargetResultRes result = response.getBody().getResults().getFirst();
+        assertThat(result.getCheckpointTag()).isEqualTo("blueprint-v2.0.0-r2");
+        assertThat(result.getUpdateBranchName()).isEqualTo("update/blueprint-v2.0.0-r2");
+        assertThat(response.getBody().getWarnings()).isEmpty();
+        verify(mockGitOperation).createAndCheckoutBranch(eq(targetDir.toFile()), eq("update/blueprint-v2.0.0-r2"));
+        verify(mockGitOperation).pushTag(eq(targetDir.toFile()), eq("blueprint-v2.0.0-r2"));
+
+        deleteCreatedBlueprint(context.blueprintUuid);
+    }
+
+    /**
+     * BDMD-5492 — The integration branch is on another blueprint version than the request says.
+     * Given the descriptor on main records blueprint version 2.0.0
+     * When update-data-product is called from 1.0.0
+     * Then the response is 400 and nothing is pushed
+     */
+    @Test
+    void whenBranchDescriptorRecordsAnotherVersionThenReturn400(
+            @TempDir Path sourceDir, @TempDir Path targetDir) throws Exception {
+        writeSourceBlueprintFiles(sourceDir);
+        BlueprintPair context = createBlueprintWithVersions("mesh-dp", "1.0.0", "2.0.0");
+        GitOperation mockGitOperation = stubUpdateHappyPath(context.blueprintName(), sourceDir, targetDir);
+        rootRepository.blueprintByBranch.put("main", blueprintBlock(context.blueprintName(), "2.0.0", "environment", "prod"));
 
         ResponseEntity<ErrorRes> response = rest.exchange(
                 apiUrl(RoutesV2.BLUEPRINT_VERSIONS_UPDATE_DATA_PRODUCT),
                 HttpMethod.POST,
-                new HttpEntity<>(request, jsonHeaders()),
+                new HttpEntity<>(buildParametersOnlyRequest(context.blueprintName(), null, 30), jsonHeaders()),
                 ErrorRes.class);
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
         assertThat(response.getBody().getError()).isEqualTo("BadRequestException");
-        assertThat(response.getBody().getMessage())
-                .isEqualTo("Current and next blueprint version numbers must be different");
+        assertThat(response.getBody().getMessage()).isEqualTo(
+                ("The data product descriptor on branch 'main' of repository 'dp-repo' records blueprint %s@2.0.0, "
+                        + "but the update starts from %s@1.0.0. Reload the data product from that branch and retry.")
+                        .formatted(context.blueprintName(), context.blueprintName()));
+        verify(mockGitOperation, never()).createAndCheckoutBranch(any(), anyString());
+        verify(mockGitOperation, never()).pushTag(any(), anyString());
+
         deleteCreatedBlueprint(context.blueprintUuid);
+    }
+
+    /**
+     * BDMD-5492 — Multi-repository parameters change.
+     * Given a polyrepo data product whose root repository has blueprint-v1.0.0 and the merged blueprint-v1.0.0-r2
+     * When the parameters are changed
+     * Then every target is opened at blueprint-v1.0.0-r2 and gets blueprint-v1.0.0-r3 on update/blueprint-v1.0.0-r3
+     */
+    @Test
+    void whenPolyrepoParametersOnlyUpdateThenEveryTargetSharesTheCheckpoints(
+            @TempDir Path sourceDir,
+            @TempDir Path infraTarget,
+            @TempDir Path appTarget) throws Exception {
+        writePolyrepoSourceFiles(sourceDir);
+        JsonNode manifest = manifestPolyrepoNoComposition();
+        BlueprintPair context = createBlueprintWithVersions("split-stack", "1.0.0", "2.0.0", manifest, manifest);
+        GitOperation mockGitOperation = stubPolyrepoUpdateHappyPath(context.blueprintName(), sourceDir, infraTarget, appTarget);
+        ObjectNode mergedParametersChange = blueprintBlock(context.blueprintName(), "1.0.0", "awsRegion", "eu-west-1");
+        rootRepository.blueprintByTag.put("blueprint-v1.0.0-r2", mergedParametersChange);
+        rootRepository.blueprintByBranch.put("main", mergedParametersChange);
+        UpdateDataProductCommandRes request = buildPolyrepoUpdateRequest(context.blueprintName, false);
+        request.setNextVersionNumber("1.0.0");
+        request.setParameters(Map.of("awsRegion", OBJECT_MAPPER.valueToTree("eu-central-1")));
+
+        ResponseEntity<UpdateDataProductResultRes> response = rest.exchange(
+                apiUrl(RoutesV2.BLUEPRINT_VERSIONS_UPDATE_DATA_PRODUCT),
+                HttpMethod.POST,
+                new HttpEntity<>(request, jsonHeaders()),
+                UpdateDataProductResultRes.class);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(response.getBody().getResults()).hasSize(2);
+        assertThat(response.getBody().getResults())
+                .allSatisfy(r -> {
+                    assertThat(r.getCheckpointTag()).isEqualTo("blueprint-v1.0.0-r3");
+                    assertThat(r.getUpdateBranchName()).isEqualTo("update/blueprint-v1.0.0-r3");
+                });
+        assertThat(response.getBody().getWarnings()).isEmpty();
+        assertThat(openedCheckpoints(mockGitOperation, "infra-repo")).containsExactly("blueprint-v1.0.0-r2");
+        assertThat(openedCheckpoints(mockGitOperation, "app-repo")).last().isEqualTo("blueprint-v1.0.0-r2");
+        verify(mockGitOperation).pushTag(eq(infraTarget.toFile()), eq("blueprint-v1.0.0-r3"));
+        verify(mockGitOperation).pushTag(eq(appTarget.toFile()), eq("blueprint-v1.0.0-r3"));
+        verify(mockGitOperation).pushBranch(eq(infraTarget.toFile()), eq("update/blueprint-v1.0.0-r3"));
+        verify(mockGitOperation).pushBranch(eq(appTarget.toFile()), eq("update/blueprint-v1.0.0-r3"));
+        // Tags are listed on the root repository only.
+        verify(gitProviderFactoryMock.getMockGitProvider(), never())
+                .listTags(argThat(repository -> "infra-repo".equals(repository.getName())), any());
+
+        deleteCreatedBlueprint(context.blueprintUuid);
+    }
+
+    /**
+     * BDMD-5492 — Data product instantiated before lineage enrichment: no blueprint block on the branch.
+     * Given the descriptor on main has no blueprint block
+     * When the data product is updated from 1.0.0 to 2.0.0
+     * Then the update starts from blueprint-v1.0.0, as before checkpoint revisions, and warns that the
+     * checkpoint could not be verified
+     */
+    @Test
+    void whenBranchDescriptorHasNoLineageThenVersionUpdateStartsFromFirstRevisionWithWarning(
+            @TempDir Path sourceDir, @TempDir Path targetDir) throws Exception {
+        writeSourceBlueprintFiles(sourceDir);
+        BlueprintPair context = createBlueprintWithVersions("mesh-dp", "1.0.0", "2.0.0");
+        GitOperation mockGitOperation = stubUpdateHappyPath(context.blueprintName(), sourceDir, targetDir);
+        rootRepository.blueprintByBranch.put("main", null);
+        rootRepository.blueprintByTag.put("blueprint-v1.0.0-r2",
+                blueprintBlock(context.blueprintName(), "1.0.0", "environment", "staging"));
+
+        ResponseEntity<UpdateDataProductResultRes> response = rest.exchange(
+                apiUrl(RoutesV2.BLUEPRINT_VERSIONS_UPDATE_DATA_PRODUCT),
+                HttpMethod.POST,
+                new HttpEntity<>(buildUpdateRequest(context.blueprintName, false, null), jsonHeaders()),
+                UpdateDataProductResultRes.class);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(response.getBody().getResults().getFirst().getCheckpointTag()).isEqualTo("blueprint-v2.0.0");
+        assertThat(response.getBody().getWarnings()).containsExactly(
+                "The current checkpoint could not be verified from the data product descriptor (the data product "
+                        + "descriptor on 'main' carries no blueprint lineage); this update starts from 'blueprint-v1.0.0'.");
+        // No checkpoint descriptor is read: branch, then the target opened at the first revision.
+        assertThat(readPointers(mockGitOperation, MONOREPO_TARGET_REPOSITORY))
+                .containsExactly("branch:main", "tag:blueprint-v1.0.0");
+
+        deleteCreatedBlueprint(context.blueprintUuid);
+    }
+
+    /**
+     * BDMD-5492 — Parameters cannot be changed without lineage.
+     * Given the descriptor on main has no blueprint block
+     * When a parameters-only update is requested
+     * Then the response is 400 and the target is never opened
+     */
+    @Test
+    void whenBranchDescriptorHasNoLineageThenParametersOnlyUpdateReturns400(
+            @TempDir Path sourceDir, @TempDir Path targetDir) throws Exception {
+        writeSourceBlueprintFiles(sourceDir);
+        BlueprintPair context = createBlueprintWithVersions("mesh-dp", "1.0.0", "2.0.0");
+        GitOperation mockGitOperation = stubUpdateHappyPath(context.blueprintName(), sourceDir, targetDir);
+        rootRepository.blueprintByBranch.put("main", null);
+
+        ResponseEntity<ErrorRes> response = rest.exchange(
+                apiUrl(RoutesV2.BLUEPRINT_VERSIONS_UPDATE_DATA_PRODUCT),
+                HttpMethod.POST,
+                new HttpEntity<>(buildParametersOnlyRequest(context.blueprintName(), null, 30), jsonHeaders()),
+                ErrorRes.class);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(response.getBody().getError()).isEqualTo("BadRequestException");
+        assertThat(response.getBody().getMessage()).isEqualTo(
+                ("The parameters of blueprint %s@1.0.0 cannot be changed: the data product descriptor on branch "
+                        + "'main' of repository 'dp-repo' carries no blueprint lineage.").formatted(context.blueprintName()));
+        assertThat(readPointers(mockGitOperation, MONOREPO_TARGET_REPOSITORY)).containsExactly("branch:main");
+        verify(mockGitOperation, never()).pushTag(any(), anyString());
+
+        deleteCreatedBlueprint(context.blueprintUuid);
+    }
+
+    /**
+     * BDMD-5492 — The descriptor on the integration branch does not parse.
+     * Then the response is 400 naming the branch and the descriptor file, not a server error
+     */
+    @Test
+    void whenBranchDescriptorCannotBeParsedThenReturn400(
+            @TempDir Path sourceDir, @TempDir Path targetDir) throws Exception {
+        writeSourceBlueprintFiles(sourceDir);
+        BlueprintPair context = createBlueprintWithVersions("mesh-dp", "1.0.0", "2.0.0");
+        GitOperation mockGitOperation = stubUpdateHappyPath(context.blueprintName(), sourceDir, targetDir);
+        rootRepository.blueprintByBranch.remove("main");
+        rootRepository.rawDescriptorByBranch.put("main", "{ \"blueprint\": { \"blueprintName\": ");
+
+        ResponseEntity<ErrorRes> response = rest.exchange(
+                apiUrl(RoutesV2.BLUEPRINT_VERSIONS_UPDATE_DATA_PRODUCT),
+                HttpMethod.POST,
+                new HttpEntity<>(buildUpdateRequest(context.blueprintName, false, null), jsonHeaders()),
+                ErrorRes.class);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(response.getBody().getError()).isEqualTo("BadRequestException");
+        assertThat(response.getBody().getMessage()).isEqualTo(
+                "The data product descriptor 'templates/descriptor.json' on branch 'main' of repository 'dp-repo' "
+                        + "cannot be parsed; fix it and retry.");
+        verify(mockGitOperation, never()).pushTag(any(), anyString());
+
+        deleteCreatedBlueprint(context.blueprintUuid);
+    }
+
+    private UpdateDataProductCommandRes buildParametersOnlyRequest(
+            String blueprintName, String pullRequestTargetBranch, int retentionDays) {
+        UpdateDataProductCommandRes request = buildUpdateRequest(blueprintName, pullRequestTargetBranch != null,
+                pullRequestTargetBranch);
+        request.setNextVersionNumber("1.0.0");
+        request.getParameters().put("retentionDays", OBJECT_MAPPER.valueToTree(retentionDays));
+        return request;
+    }
+
+    /**
+     * Pointers read on one repository, in order, as {@code branch:<name>} or {@code tag:<name>}.
+     */
+    private List<String> readPointers(GitOperation mockGitOperation, String repositoryName) {
+        ArgumentCaptor<Repository> repositoryCaptor = ArgumentCaptor.forClass(Repository.class);
+        ArgumentCaptor<RepositoryPointer> pointerCaptor = ArgumentCaptor.forClass(RepositoryPointer.class);
+        verify(mockGitOperation, atLeastOnce()).readRepository(repositoryCaptor.capture(), pointerCaptor.capture(), any());
+        List<String> pointers = new ArrayList<>();
+        for (int i = 0; i < repositoryCaptor.getAllValues().size(); i++) {
+            if (repositoryName.equals(repositoryCaptor.getAllValues().get(i).getName())) {
+                RepositoryPointer pointer = pointerCaptor.getAllValues().get(i);
+                pointers.add((pointer instanceof RepositoryPointerBranch ? "branch:" : "tag:") + pointer.getRefValue());
+            }
+        }
+        return pointers;
+    }
+
+    private List<String> openedCheckpoints(GitOperation mockGitOperation, String repositoryName) {
+        return readPointers(mockGitOperation, repositoryName).stream()
+                .filter(pointer -> pointer.startsWith("tag:"))
+                .map(pointer -> pointer.substring("tag:".length()))
+                .toList();
     }
 
     @Test
@@ -478,7 +851,7 @@ public class BlueprintUpdateDataProductControllerIT extends BlueprintApplication
 
     /**
      * Scenario: Missing current checkpoint is not treated as unchanged
-     * Given a mapped remote lacks blueprint-v{current}
+     * Given a mapped remote lacks blueprint-v{current} (no checkpoint tag matches, so the update falls back to it)
      * When update-data-product reaches that target
      * Then the operation fails at open-target without classifying the remote as contentUnchanged
      */
@@ -486,11 +859,8 @@ public class BlueprintUpdateDataProductControllerIT extends BlueprintApplication
     void whenCurrentCheckpointMissingThenFailWithoutContentUnchanged(@TempDir Path sourceDir, @TempDir Path targetDir) throws Exception {
         writeSourceBlueprintFiles(sourceDir);
         BlueprintPair context = createBlueprintWithVersions("mesh-dp", "1.0.0", "2.0.0");
-        GitProvider mockGitProvider = gitProviderFactoryMock.getMockGitProvider();
-        GitOperation mockGitOperation = Mockito.mock(GitOperation.class);
-        when(mockGitProvider.gitOperation()).thenReturn(mockGitOperation);
-        doThrow(new GitOperationException("readRepository", "checkpoint tag blueprint-v1.0.0 was not found"))
-                .when(mockGitOperation).readRepository(any(), any(), any());
+        GitOperation mockGitOperation = stubUpdateHappyPath(context.blueprintName(), sourceDir, targetDir);
+        rootRepository.blueprintByTag.clear();
 
         ResponseEntity<ErrorRes> response = rest.exchange(
                 apiUrl(RoutesV2.BLUEPRINT_VERSIONS_UPDATE_DATA_PRODUCT),
@@ -511,7 +881,7 @@ public class BlueprintUpdateDataProductControllerIT extends BlueprintApplication
         writeSourceBlueprintFiles(sourceDir);
         Files.writeString(targetDir.resolve("from-checkpoint.txt"), "baseline");
         BlueprintPair context = createBlueprintWithVersions("mesh-dp", "1.0.0", "2.0.0");
-        GitOperation mockGitOperation = stubUpdateHappyPath(sourceDir, targetDir);
+        GitOperation mockGitOperation = stubUpdateHappyPath(context.blueprintName(), sourceDir, targetDir);
         doThrow(new GitOperationException("createAndCheckoutBranch", "branch update/blueprint-v2.0.0 already exists"))
                 .when(mockGitOperation).createAndCheckoutBranch(any(), anyString());
 
@@ -602,7 +972,7 @@ public class BlueprintUpdateDataProductControllerIT extends BlueprintApplication
         rewriteCompositionRefs(manifest, storage, serving);
 
         BlueprintPair context = createBlueprintWithVersions("full-stack-dp", "1.0.0", "2.0.0", manifest, manifest);
-        GitOperation mockGitOperation = stubUpdateHappyPath(List.of(sourceDir, sourceDir, sourceDir), targetDir);
+        GitOperation mockGitOperation = stubUpdateHappyPath(context.blueprintName(), List.of(sourceDir, sourceDir, sourceDir), targetDir);
 
         ResponseEntity<UpdateDataProductResultRes> response = rest.exchange(
                 apiUrl(RoutesV2.BLUEPRINT_VERSIONS_UPDATE_DATA_PRODUCT),
@@ -619,7 +989,8 @@ public class BlueprintUpdateDataProductControllerIT extends BlueprintApplication
         assertThat(Files.exists(targetDir.resolve(".odm/storage/README.md"))).isTrue();
         assertThat(Files.exists(targetDir.resolve(".odm/serving/README.md"))).isTrue();
         assertThat(Files.exists(targetDir.resolve("data-plane/storage/README.md"))).isFalse();
-        verify(mockGitOperation, times(4)).readRepository(any(), any(), any());
+        // Parent and two modules, branch and checkpoint descriptor reads, then the target checkpoint.
+        verify(mockGitOperation, times(6)).readRepository(any(), any(), any());
 
         deleteCreatedBlueprint(context.blueprintUuid);
         deleteCreatedBlueprint(storage.blueprintUuid());
@@ -643,7 +1014,7 @@ public class BlueprintUpdateDataProductControllerIT extends BlueprintApplication
         JsonNode manifest = manifestPolyrepoNoComposition();
         BlueprintPair context = createBlueprintWithVersions("split-stack", "1.0.0", "2.0.0", manifest, manifest);
 
-        GitOperation mockGitOperation = stubUpdateHappyPath(List.of(sourceDir), infraTarget, appTarget);
+        GitOperation mockGitOperation = stubPolyrepoUpdateHappyPath(context.blueprintName(), sourceDir, infraTarget, appTarget);
 
         ResponseEntity<UpdateDataProductResultRes> response = rest.exchange(
                 apiUrl(RoutesV2.BLUEPRINT_VERSIONS_UPDATE_DATA_PRODUCT),
@@ -661,8 +1032,9 @@ public class BlueprintUpdateDataProductControllerIT extends BlueprintApplication
         assertThat(Files.exists(infraTarget.resolve("terraform"))).isTrue();
         verify(mockGitOperation, times(2)).pushBranch(any(), eq("update/blueprint-v2.0.0"));
         verify(mockGitOperation, times(2)).pushTag(any(), eq("blueprint-v2.0.0"));
-        // One shared parent source clone plus one clone for each target checkpoint.
-        verify(mockGitOperation, times(3)).readRepository(any(), any(), any());
+        // One shared parent source clone, branch and checkpoint descriptor reads on the root target only,
+        // plus one clone for each target checkpoint.
+        verify(mockGitOperation, times(5)).readRepository(any(), any(), any());
 
         deleteCreatedBlueprint(context.blueprintUuid);
     }
@@ -690,7 +1062,11 @@ public class BlueprintUpdateDataProductControllerIT extends BlueprintApplication
 
         BlueprintPair context = createBlueprintWithVersions("mesh-polyrepo", "1.0.0", "2.0.0", manifest, manifest);
         GitOperation mockGitOperation = stubUpdateHappyPath(
-                List.of(sourceDir, sourceDir, sourceDir), pipelineTarget, apiTarget);
+                context.blueprintName(),
+                List.of(sourceDir, sourceDir, sourceDir),
+                null,
+                orderedTargets("pipeline-repo", pipelineTarget, "api-repo", apiTarget),
+                "pipeline-repo");
 
         ResponseEntity<UpdateDataProductResultRes> response = rest.exchange(
                 apiUrl(RoutesV2.BLUEPRINT_VERSIONS_UPDATE_DATA_PRODUCT),
@@ -701,8 +1077,9 @@ public class BlueprintUpdateDataProductControllerIT extends BlueprintApplication
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(response.getBody().getResults()).hasSize(2);
         verify(mockGitOperation, times(2)).pushTag(any(), eq("blueprint-v2.0.0"));
-        // Parent and two modules are cloned once, then both targets are cloned.
-        verify(mockGitOperation, times(5)).readRepository(any(), any(), any());
+        // Parent and two modules are cloned once, the root target's branch and checkpoint are read
+        // to resolve the checkpoint, then both targets are cloned.
+        verify(mockGitOperation, times(7)).readRepository(any(), any(), any());
 
         deleteCreatedBlueprint(context.blueprintUuid);
         deleteCreatedBlueprint(ingest.blueprintUuid());
@@ -944,7 +1321,7 @@ public class BlueprintUpdateDataProductControllerIT extends BlueprintApplication
 
         BlueprintPair context = createBlueprintWithVersions(
                 "full-stack-dp", "1.0.0", "2.0.0", currentManifest, nextManifest);
-        stubUpdateHappyPath(List.of(sourceDir, sourceDir, sourceDir), targetDir);
+        stubUpdateHappyPath(context.blueprintName(), List.of(sourceDir, sourceDir, sourceDir), targetDir);
 
         ResponseEntity<UpdateDataProductResultRes> response = rest.exchange(
                 apiUrl(RoutesV2.BLUEPRINT_VERSIONS_UPDATE_DATA_PRODUCT),
@@ -987,7 +1364,7 @@ public class BlueprintUpdateDataProductControllerIT extends BlueprintApplication
         BlueprintPair context = createBlueprintWithVersions(
                 "full-stack-dp", "1.0.0", "2.0.0", currentManifest, nextManifest);
 
-        GitOperation mockGitOperation = stubUpdateHappyPath(List.of(sourceDir, sourceDir, sourceDir), targetDir);
+        GitOperation mockGitOperation = stubUpdateHappyPath(context.blueprintName(), List.of(sourceDir, sourceDir, sourceDir), targetDir);
 
         ResponseEntity<UpdateDataProductResultRes> response = rest.exchange(
                 apiUrl(RoutesV2.BLUEPRINT_VERSIONS_UPDATE_DATA_PRODUCT),
@@ -1055,29 +1432,8 @@ public class BlueprintUpdateDataProductControllerIT extends BlueprintApplication
         JsonNode manifest = manifestPolyrepoNoComposition();
         BlueprintPair context = createBlueprintWithVersions("split-stack", "1.0.0", "2.0.0", manifest, manifest);
 
-        GitProvider mockGitProvider = gitProviderFactoryMock.getMockGitProvider();
-        GitOperation mockGitOperation = Mockito.mock(GitOperation.class);
-        when(mockGitProvider.gitOperation()).thenReturn(mockGitOperation);
-        when(mockGitProvider.getRepository(anyString(), anyString())).thenReturn(Optional.of(new Repository()));
-
-        AtomicInteger targetIndex = new AtomicInteger(0);
-        AtomicInteger sourceIndex = new AtomicInteger(0);
-        doAnswer(invocation -> {
-            RepositoryPointer pointer = invocation.getArgument(1);
-            Consumer<File> consumer = invocation.getArgument(2);
-            String ref = pointer.getRefValue();
-            if (ref.startsWith("blueprint-v")) {
-                sourceIndex.set(0);
-                if (targetIndex.getAndIncrement() == 0) {
-                    throw new GitOperationException("readRepository", "simulated git failure on first target");
-                }
-                consumer.accept(appTarget.toFile());
-            } else {
-                consumer.accept(sourceDir.toFile());
-                sourceIndex.incrementAndGet();
-            }
-            return null;
-        }).when(mockGitOperation).readRepository(any(), any(), any());
+        GitOperation mockGitOperation = stubPolyrepoUpdateHappyPath(context.blueprintName(), sourceDir, infraTarget, appTarget);
+        unreadableRepositories.add("infra-repo");
 
         ResponseEntity<ErrorRes> response = rest.exchange(
                 apiUrl(RoutesV2.BLUEPRINT_VERSIONS_UPDATE_DATA_PRODUCT),
@@ -1086,7 +1442,9 @@ public class BlueprintUpdateDataProductControllerIT extends BlueprintApplication
                 ErrorRes.class);
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
-        verify(mockGitOperation, times(2)).readRepository(any(), any(), any());
+        // Source, root branch and checkpoint descriptor reads, then the failing first target (infra-repo);
+        // the second target (app-repo) is never opened at its checkpoint.
+        verify(mockGitOperation, times(4)).readRepository(any(), any(), any());
         verify(mockGitOperation, never()).pushBranch(any(), anyString());
         deleteCreatedBlueprint(context.blueprintUuid);
     }
@@ -1112,7 +1470,7 @@ public class BlueprintUpdateDataProductControllerIT extends BlueprintApplication
         JsonNode manifest = manifestPolyrepoNoComposition();
         BlueprintPair context = createBlueprintWithVersions("split-stack", "1.0.0", "2.0.0", manifest, manifest);
 
-        GitOperation mockGitOperation = stubUpdateHappyPath(List.of(sourceDir), infraTarget, appTarget);
+        GitOperation mockGitOperation = stubPolyrepoUpdateHappyPath(context.blueprintName(), sourceDir, infraTarget, appTarget);
         when(mockGitOperation.isWorkingTreeClean(infraTarget.toFile())).thenReturn(true);
         when(mockGitOperation.isWorkingTreeClean(appTarget.toFile())).thenReturn(false);
         when(mockGitOperation.getCheckedOutCommitSha(infraTarget.toFile())).thenReturn("unchanged-infra-sha");
@@ -1179,7 +1537,7 @@ public class BlueprintUpdateDataProductControllerIT extends BlueprintApplication
             @TempDir Path sourceDir, @TempDir Path targetDir) throws Exception {
         writeSourceBlueprintFiles(sourceDir);
         BlueprintPair context = createBlueprintWithVersions("mesh-dp", "1.0.0", "2.0.0");
-        GitOperation mockGitOperation = stubUpdateHappyPath(sourceDir, targetDir);
+        GitOperation mockGitOperation = stubUpdateHappyPath(context.blueprintName(), sourceDir, targetDir);
         when(mockGitOperation.isWorkingTreeClean(any())).thenReturn(true);
         when(mockGitOperation.getCheckedOutCommitSha(any())).thenReturn("same-as-current-sha");
 
@@ -1224,7 +1582,7 @@ public class BlueprintUpdateDataProductControllerIT extends BlueprintApplication
             @TempDir Path sourceDir, @TempDir Path targetDir, @TempDir Path publishedProduct) throws Exception {
         writeSourceBlueprintFiles(sourceDir);
         BlueprintPair context = createBlueprintWithVersions("mesh-dp", "1.0.0", "2.0.0");
-        GitOperation mockGitOperation = stubUpdateHappyPath(sourceDir, targetDir);
+        GitOperation mockGitOperation = stubUpdateHappyPath(context.blueprintName(), sourceDir, targetDir);
         when(mockGitOperation.isWorkingTreeClean(any())).thenReturn(true);
         when(mockGitOperation.getCheckedOutCommitSha(any())).thenReturn("same-as-current-sha");
 
@@ -1330,7 +1688,7 @@ public class BlueprintUpdateDataProductControllerIT extends BlueprintApplication
         JsonNode manifest = manifestPolyrepoNoComposition();
         BlueprintPair context = createBlueprintWithVersions("split-stack", "1.0.0", "2.0.0", manifest, manifest);
 
-        GitOperation mockGitOperation = stubUpdateHappyPath(List.of(sourceDir), infraTarget, appTarget);
+        GitOperation mockGitOperation = stubPolyrepoUpdateHappyPath(context.blueprintName(), sourceDir, infraTarget, appTarget);
         when(mockGitOperation.isWorkingTreeClean(any())).thenReturn(true);
         when(mockGitOperation.getCheckedOutCommitSha(any())).thenReturn("shared-unchanged-sha");
 
@@ -1373,7 +1731,7 @@ public class BlueprintUpdateDataProductControllerIT extends BlueprintApplication
             @TempDir Path sourceDir, @TempDir Path targetDir) throws Exception {
         writeSourceBlueprintFiles(sourceDir);
         BlueprintPair context = createBlueprintWithVersions("mesh-dp", "1.0.0", "2.0.0");
-        GitOperation mockGitOperation = stubUpdateHappyPath(sourceDir, targetDir);
+        GitOperation mockGitOperation = stubUpdateHappyPath(context.blueprintName(), sourceDir, targetDir);
         GitProvider mockGitProvider = gitProviderFactoryMock.getMockGitProvider();
         PullRequest pullRequest = new PullRequest();
         pullRequest.setWebUrl("https://github.com/org/dp-repo/pull/55");
@@ -1417,7 +1775,7 @@ public class BlueprintUpdateDataProductControllerIT extends BlueprintApplication
         JsonNode manifest = manifestPolyrepoNoComposition();
         BlueprintPair context = createBlueprintWithVersions("split-stack", "1.0.0", "2.0.0", manifest, manifest);
 
-        GitOperation mockGitOperation = stubUpdateHappyPath(List.of(sourceDir), infraTarget, appTarget);
+        GitOperation mockGitOperation = stubPolyrepoUpdateHappyPath(context.blueprintName(), sourceDir, infraTarget, appTarget);
         when(mockGitOperation.isWorkingTreeClean(any())).thenReturn(true);
         when(mockGitOperation.getCheckedOutCommitSha(any())).thenReturn("unchanged-sha");
         doThrow(new GitOperationException("addTag", "tag blueprint-v2.0.0 already exists"))
@@ -1439,41 +1797,92 @@ public class BlueprintUpdateDataProductControllerIT extends BlueprintApplication
         deleteCreatedBlueprint(context.blueprintUuid);
     }
 
-    private GitOperation stubUpdateHappyPath(Path sourceDir, Path targetDir) {
-        return stubUpdateHappyPath(List.of(sourceDir), targetDir);
-    }
-
-    private GitOperation stubUpdateHappyPath(Path sourceDir, Path targetDir, AtomicReference<Commit> commitRef) {
-        return stubUpdateHappyPath(List.of(sourceDir), commitRef, targetDir);
-    }
-
-    private GitOperation stubUpdateHappyPath(List<Path> sourceDirsInCloneOrder, Path... targetDirs) {
-        return stubUpdateHappyPath(sourceDirsInCloneOrder, null, targetDirs);
+    private GitOperation stubUpdateHappyPath(String blueprintName, Path sourceDir, Path targetDir) {
+        return stubUpdateHappyPath(blueprintName, List.of(sourceDir), targetDir);
     }
 
     private GitOperation stubUpdateHappyPath(
+            String blueprintName, Path sourceDir, Path targetDir, AtomicReference<Commit> commitRef) {
+        return stubUpdateHappyPath(blueprintName, List.of(sourceDir), commitRef,
+                orderedTargets(MONOREPO_TARGET_REPOSITORY, targetDir), MONOREPO_TARGET_REPOSITORY);
+    }
+
+    private GitOperation stubUpdateHappyPath(String blueprintName, List<Path> sourceDirsInCloneOrder, Path targetDir) {
+        return stubUpdateHappyPath(blueprintName, sourceDirsInCloneOrder, null,
+                orderedTargets(MONOREPO_TARGET_REPOSITORY, targetDir), MONOREPO_TARGET_REPOSITORY);
+    }
+
+    /**
+     * Polyrepo without composition (example 2.3): {@code infra-repo}, then {@code app-repo} (root).
+     */
+    private GitOperation stubPolyrepoUpdateHappyPath(
+            String blueprintName, Path sourceDir, Path infraTarget, Path appTarget) {
+        return stubUpdateHappyPath(blueprintName, List.of(sourceDir), null,
+                orderedTargets("infra-repo", infraTarget, "app-repo", appTarget), "app-repo");
+    }
+
+    private static Map<String, Path> orderedTargets(Object... repositoryNamesAndDirs) {
+        Map<String, Path> targets = new LinkedHashMap<>();
+        for (int i = 0; i < repositoryNamesAndDirs.length; i += 2) {
+            targets.put((String) repositoryNamesAndDirs[i], (Path) repositoryNamesAndDirs[i + 1]);
+        }
+        return targets;
+    }
+
+    /**
+     * Stubs Git for an update. Reads of a target repository (by name) are served from its directory;
+     * every other read is a blueprint source, served in clone order.
+     * <p>
+     * The root target is described by {@link #rootRepository}: by default its integration branch
+     * {@code main} and its only checkpoint tag {@code blueprint-v1.0.0} hold the same descriptor
+     * {@code blueprint} block (blueprint version 1.0.0), as after an instantiation whose checkpoint was merged.
+     * Before each read of the root target, the descriptor of the read branch or tag is written in its
+     * directory, so the checkpoint resolver and the checkpoint the update opens see the right content.
+     * Reading a branch or tag the root does not have fails, as a clone would.
+     */
+    private GitOperation stubUpdateHappyPath(
+            String blueprintName,
             List<Path> sourceDirsInCloneOrder,
             AtomicReference<Commit> commitRef,
-            Path... targetDirs) {
+            Map<String, Path> targetDirsByRepositoryName,
+            String rootRepositoryName) {
+        rootRepository = new RootRepositoryState(rootRepositoryName);
+        ObjectNode mergedFirstRender = blueprintBlock(blueprintName, "1.0.0", "environment", "prod");
+        rootRepository.blueprintByBranch.put("main", mergedFirstRender);
+        rootRepository.blueprintByTag.put("blueprint-v1.0.0", mergedFirstRender);
+
         GitProvider mockGitProvider = gitProviderFactoryMock.getMockGitProvider();
         GitOperation mockGitOperation = Mockito.mock(GitOperation.class);
         when(mockGitProvider.gitOperation()).thenReturn(mockGitOperation);
         when(mockGitProvider.getRepository(anyString(), anyString())).thenReturn(Optional.of(new Repository()));
+        when(mockGitProvider.listTags(any(), any())).thenAnswer(invocation -> {
+            Repository repository = invocation.getArgument(0);
+            List<Tag> tags = rootRepositoryName.equals(repository.getName())
+                    ? rootRepository.tagNames().stream().map(name -> new Tag(name, "sha-" + name)).toList()
+                    : List.of();
+            return new PageImpl<>(tags);
+        });
 
-        AtomicInteger targetIndex = new AtomicInteger(0);
         AtomicInteger sourceIndex = new AtomicInteger(0);
         doAnswer(invocation -> {
+            Repository repository = invocation.getArgument(0);
             RepositoryPointer pointer = invocation.getArgument(1);
             Consumer<File> consumer = invocation.getArgument(2);
-            String ref = pointer.getRefValue();
-            if (ref.startsWith("blueprint-v")) {
-                sourceIndex.set(0);
-                int idx = Math.min(targetIndex.getAndIncrement(), targetDirs.length - 1);
-                consumer.accept(targetDirs[idx].toFile());
-            } else {
+            Path targetDir = targetDirsByRepositoryName.get(repository.getName());
+            if (targetDir == null) {
                 int idx = Math.min(sourceIndex.getAndIncrement(), sourceDirsInCloneOrder.size() - 1);
                 consumer.accept(sourceDirsInCloneOrder.get(idx).toFile());
+                return null;
             }
+            sourceIndex.set(0);
+            if (unreadableRepositories.contains(repository.getName())) {
+                throw new GitOperationException("readRepository",
+                        "simulated git failure on " + repository.getName());
+            }
+            if (rootRepositoryName.equals(repository.getName())) {
+                rootRepository.checkout(pointer, targetDir);
+            }
+            consumer.accept(targetDir.toFile());
             return null;
         }).when(mockGitOperation).readRepository(any(), any(), any());
 
@@ -1492,6 +1901,62 @@ public class BlueprintUpdateDataProductControllerIT extends BlueprintApplication
         doNothing().when(mockGitOperation).pushBranch(any(), anyString());
         doNothing().when(mockGitOperation).pushTag(any(), anyString());
         return mockGitOperation;
+    }
+
+    private static ObjectNode blueprintBlock(String blueprintName, String versionNumber, String parameter, Object value) {
+        ObjectNode blueprint = OBJECT_MAPPER.createObjectNode();
+        blueprint.put("blueprintName", blueprintName);
+        blueprint.put("blueprintVersionNumber", versionNumber);
+        blueprint.put("blueprintVersionUuid", "version-uuid-" + versionNumber);
+        blueprint.putObject("parameters").set(parameter, OBJECT_MAPPER.valueToTree(value));
+        return blueprint;
+    }
+
+    /**
+     * Branches and checkpoint tags of the root target repository, by the descriptor {@code blueprint}
+     * block they hold ({@code null}: descriptor without lineage).
+     */
+    private static final class RootRepositoryState {
+        private static final String DESCRIPTOR_RELATIVE_PATH = "templates/descriptor.json";
+
+        private final String repositoryName;
+        private final Map<String, JsonNode> blueprintByBranch = new LinkedHashMap<>();
+        private final Map<String, JsonNode> blueprintByTag = new LinkedHashMap<>();
+        private final List<String> otherTagNames = new ArrayList<>();
+        /** Raw descriptor content per branch, written instead of a generated one (e.g. invalid JSON). */
+        private final Map<String, String> rawDescriptorByBranch = new LinkedHashMap<>();
+
+        private RootRepositoryState(String repositoryName) {
+            this.repositoryName = repositoryName;
+        }
+
+        private List<String> tagNames() {
+            List<String> names = new ArrayList<>(otherTagNames);
+            names.addAll(blueprintByTag.keySet());
+            return names;
+        }
+
+        private void checkout(RepositoryPointer pointer, Path targetDir) throws IOException {
+            Map<String, JsonNode> refs = pointer instanceof RepositoryPointerBranch ? blueprintByBranch : blueprintByTag;
+            if (!refs.containsKey(pointer.getRefValue())
+                    && !(pointer instanceof RepositoryPointerBranch && rawDescriptorByBranch.containsKey(pointer.getRefValue()))) {
+                throw new GitOperationException("readRepository",
+                        "ref %s was not found in %s".formatted(pointer.getRefValue(), repositoryName));
+            }
+            Path descriptor = targetDir.resolve(DESCRIPTOR_RELATIVE_PATH);
+            Files.createDirectories(descriptor.getParent());
+            if (pointer instanceof RepositoryPointerBranch && rawDescriptorByBranch.containsKey(pointer.getRefValue())) {
+                Files.writeString(descriptor, rawDescriptorByBranch.get(pointer.getRefValue()));
+                return;
+            }
+            ObjectNode content = OBJECT_MAPPER.createObjectNode();
+            content.put("dataProductDescriptor", "1.0.0");
+            JsonNode blueprint = refs.get(pointer.getRefValue());
+            if (blueprint != null) {
+                content.set("blueprint", blueprint);
+            }
+            Files.writeString(descriptor, OBJECT_MAPPER.writeValueAsString(content));
+        }
     }
 
     private UpdateDataProductCommandRes buildUpdateRequest(

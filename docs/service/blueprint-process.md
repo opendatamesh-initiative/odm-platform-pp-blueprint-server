@@ -18,9 +18,9 @@ Related:
 | Concept | Meaning |
 |:--------|:--------|
 | **Blueprint** | Platform record for a template repository (Git metadata + versions) |
-| **Blueprint version** | A released snapshot; `tag` points at the **source** release (e.g. `v1.0.0`) |
-| **Checkpoint tag** | Tag on the **data-product** repo marking a **pure** blueprint render: `blueprint-v{version}` |
-| **Update branch** | Temporary branch for the next pure render: `update/blueprint-v{version}` |
+| **Blueprint version** | A released snapshot; `tag` points at the **source** release (e.g. `v1.0.0`). Only Git versions (`spec: odm-blueprint-manifest`) can be instantiated or used for an update; documentation-only versions (`spec: odm-blueprint-documentation`) cannot. See [Blueprint versions](blueprint-versions.md) |
+| **Checkpoint tag** | Tag on the **data-product** repo marking a **pure** blueprint render: `blueprint-v{version}` for the first render of a version, then `blueprint-v{version}-r2`, `-r3`, … for later renders of the same version (parameter changes, retries) |
+| **Update branch** | Temporary branch for the next pure render: `update/{checkpoint tag}` (e.g. `update/blueprint-v2.0.0`, `update/blueprint-v1.0.0-r2`) |
 | **Integration branch** | Usually `main` (or the target’s default / override branch) where users work |
 | **Logical repository key** | Manifest alias under `targetRepositories[].key`, mapped at runtime via request `targetRepositories[].targetId` |
 | **Root repository** | The key with `targetRepositories[].isRoot: true` — lineage / descriptor live here |
@@ -81,12 +81,13 @@ Update moves a data-product repository from the **current** checkpoint to the **
 
 ### What the service does (per target)
 
-1. Validate that the **next** version keeps the same layout as the **current** one (repository keys, root key, routes, composition slots). Content, parameter values, `parameterMapping`, and same-slot module version bumps may change; layout may not.
-2. Clone the target at the **current** checkpoint tag (`blueprint-v{current}`) and the blueprint source(s) at the **next** release tag(s).
-3. Create branch **`update/blueprint-v{next}`** from that checkpoint (not from `main`).
-4. Clean the working tree (preserve `.git`), re-render the next version along the routes for that key, enrich descriptor lineage on the **root** target.
-5. Commit, tag **`blueprint-v{next}`**, push branch + tag.
-6. Optionally open a same-repo Pull Request (`createPullRequest`): update branch → `pullRequestTargetBranch` or repo default branch.
+1. Validate that the **next** version keeps the same layout as the **current** one (repository keys, root key, routes, composition slots). Content, parameter values, `parameterMapping`, and same-slot module version bumps may change; layout may not. **Next == current** is a *parameters-only* update: the same version is rendered again with the new parameters.
+2. Resolve the **current** checkpoint on the **root** target (once for all targets): read the descriptor `blueprint` block on the integration branch (it must record the request's blueprint and current version), then take the highest revision of `blueprint-v{current}` whose descriptor `blueprint` block (version and parameters) is the same — the last render that reached the branch. Content is compared, not history, so the right checkpoint is found whatever the merge strategy (squash and rebase included); whether the resulting PR then merges cleanly does depend on history, see [Squash and rebase merges of update PRs](#squash-and-rebase-merges-of-update-prs). Higher revisions are reported as warnings (open or abandoned update); if none matches, `blueprint-v{current}` is used with a warning.
+3. Clone the target at that checkpoint tag and the blueprint source(s) at the **next** release tag(s).
+4. Create branch **`update/{next checkpoint}`** from that checkpoint (not from `main`), where the next checkpoint is the first free tag among `blueprint-v{next}`, `blueprint-v{next}-r2`, …
+5. Clean the working tree (preserve `.git`), re-render the next version along the routes for that key, enrich descriptor lineage on the **root** target.
+6. Commit, tag the **next checkpoint**, push branch + tag.
+7. Optionally open a same-repo Pull Request (`createPullRequest`): update branch → `pullRequestTargetBranch` or repo default branch.
 
 As with instantiate, polyrepo updates each mapped remote independently. A first-time remote still requires **instantiate**, not update.
 
@@ -115,7 +116,7 @@ When the update PR is merged (or when you preview merging the update branch into
 
 | Role | Ref | Content |
 |:-----|:----|:--------|
-| **Baseline** | Current checkpoint tag (`blueprint-v1.x`) | Pure previous blueprint render |
+| **Baseline** | Current checkpoint tag (`blueprint-v1.x`), as long as it is in `main`'s history (merge-commit merges; see [squash and rebase](#squash-and-rebase-merges-of-update-prs)) | Pure previous blueprint render |
 | **Ours** | Integration branch (`main`) | Baseline + **user** changes |
 | **Theirs** | Update branch (`update/blueprint-v2.x`) | Pure **next** blueprint render |
 
@@ -203,6 +204,20 @@ update:   L1-v2 / L2-v2
 
 **Result:** On update, the pure v2 tree omits those user paths → merge treats them as **deletes**. Instantiation’s orphan checkpoint exists to avoid this.
 
+### 8. Update after a squash- or rebase-merged update PR
+
+**Setup:** An update PR was merged with **squash** or **rebase**, and the next update changes the same lines again (typically `blueprint.parameters`).
+
+**Result:** Possible **conflict** in the next PR. See below.
+
+---
+
+## Squash and rebase merges of update PRs
+
+**Known limitation (accepted).** Merge update PRs with a **merge commit**. The server still starts the next update from the right checkpoint, but after a squash or rebase merge the checkpoint commit is not in the integration branch history, so Git picks an older merge base and the next PR may conflict on lines the blueprint changes. Resolve them in the PR by taking the update branch's side; the next merge-commit merge makes later updates clean again.
+
+A possible fix, if this becomes a problem: when the checkpoint is not an ancestor of the integration branch, cherry-pick the render diff onto the branch tip.
+
 ---
 
 ## What is a Git hunk? What is hunk overlap?
@@ -272,6 +287,7 @@ Author blueprints so updates stay **merge-friendly** for product teams.
 - Prefer **new files** for custom logic over editing every generated line.
 - When you must edit a generated file, change the **smallest** region needed.
 - Resolve update PRs carefully when conflicts appear: keep your insertions and adopt blueprint fixes on the old lines when that matches intent.
+- Merge update PRs with a **merge commit**, not squash or rebase; otherwise the next update PR may conflict (see [Squash and rebase merges of update PRs](#squash-and-rebase-merges-of-update-prs)).
 - After merging an update PR, delete the temporary update branch in the Git UI; keep the new `blueprint-v*` tag — it is the baseline for the next update.
 
 ---

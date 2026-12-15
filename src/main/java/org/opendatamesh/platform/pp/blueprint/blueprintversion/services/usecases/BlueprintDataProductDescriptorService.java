@@ -24,6 +24,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * Embeds DPDS blueprint provenance ({@code blueprint}) into the instantiated
@@ -70,6 +71,36 @@ public class BlueprintDataProductDescriptorService {
         DataProductVersion descriptor = parseDpdsDescriptor(descriptorFile, format, bytes);
         descriptor.setblueprint(toDpdsBlueprint(blueprintVersion, resolvedParameters));
         writeDescriptor(descriptorFile, format, descriptor);
+    }
+
+    /**
+     * Reads the {@code blueprint} lineage block of the rendered data product descriptor
+     * found under {@code repositoryRoot} at the rendered path of {@code descriptorTemplatePath}.
+     * The descriptor is parsed with the DPDS parser (JSON or YAML, detected as for enrichment),
+     * so the block is read through the same model {@link #enrichDescriptorWithBlueprintMetadata} writes.
+     *
+     * @return the block, or empty when the descriptor file or its {@code blueprint} object is missing
+     * @throws UnreadableDescriptorException when the descriptor exists but its format cannot be
+     *                                       determined or it does not parse
+     */
+    public Optional<Blueprint> readBlueprintLineage(Path repositoryRoot, String descriptorTemplatePath) {
+        String relativeDescriptorPath = renderedDescriptorRelativePath(descriptorTemplatePath);
+        if (relativeDescriptorPath.isEmpty()) {
+            return Optional.empty();
+        }
+        Path descriptorFile = repositoryRoot.resolve(relativeDescriptorPath);
+        if (!Files.isRegularFile(descriptorFile)) {
+            return Optional.empty();
+        }
+        byte[] bytes = readDescriptorBytes(descriptorFile);
+        DataProductVersion descriptor;
+        try {
+            DescriptorFormat format = detectFormat(descriptorFile.getFileName().toString(), bytes);
+            descriptor = parseDpdsDescriptor(descriptorFile, format, bytes);
+        } catch (InternalException e) {
+            throw new UnreadableDescriptorException(relativeDescriptorPath, e);
+        }
+        return descriptor == null ? Optional.empty() : Optional.ofNullable(descriptor.getblueprint());
     }
 
     private boolean hasDescriptorTemplate(BlueprintVersion blueprintVersion) {
@@ -232,5 +263,23 @@ public class BlueprintDataProductDescriptorService {
         throw new InternalException(
                 "Cannot determine data product descriptor format for file name '%s'; use extension .json, .yaml, .yml, or start the file with '---' or '{'"
                         .formatted(fileName));
+    }
+
+    /**
+     * A data product descriptor read by {@link #readBlueprintLineage} exists but cannot be parsed:
+     * content coming from a repository, not a server failure. Callers decide how to report it.
+     */
+    public static class UnreadableDescriptorException extends RuntimeException {
+        private final String descriptorRelativePath;
+
+        public UnreadableDescriptorException(String descriptorRelativePath, Throwable cause) {
+            super("Data product descriptor '%s' cannot be parsed: %s"
+                    .formatted(descriptorRelativePath, cause.getMessage()), cause);
+            this.descriptorRelativePath = descriptorRelativePath;
+        }
+
+        public String getDescriptorRelativePath() {
+            return descriptorRelativePath;
+        }
     }
 }
