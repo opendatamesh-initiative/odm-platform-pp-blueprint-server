@@ -18,7 +18,7 @@ Related:
 | Concept | Meaning |
 |:--------|:--------|
 | **Blueprint** | Platform record for a template repository (Git metadata + versions) |
-| **Blueprint version** | A released snapshot; `tag` points at the **source** release (e.g. `v1.0.0`) |
+| **Blueprint version** | A released snapshot; `tag` points at the **source** release (e.g. `v1.0.0`). Only Git versions (`spec: odm-blueprint-manifest`) can be instantiated or used for an update; documentation-only versions (`spec: odm-blueprint-documentation`) cannot. See [Blueprint versions](blueprint-versions.md) |
 | **Checkpoint tag** | Tag on the **data-product** repo marking a **pure** blueprint render: `blueprint-v{version}` for the first render of a version, then `blueprint-v{version}-r2`, `-r3`, … for later renders of the same version (parameter changes, retries) |
 | **Update branch** | Temporary branch for the next pure render: `update/{checkpoint tag}` (e.g. `update/blueprint-v2.0.0`, `update/blueprint-v1.0.0-r2`) |
 | **Integration branch** | Usually `main` (or the target’s default / override branch) where users work |
@@ -206,38 +206,17 @@ update:   L1-v2 / L2-v2
 
 ### 8. Update after a squash- or rebase-merged update PR
 
-**Setup:** An update PR (`update/blueprint-v1.0.0-r2`) was merged with **squash** (or **rebase**). The next update (another parameters change, or a version update) changes the same lines again — typically `blueprint.parameters` in the descriptor and whatever the changed parameter renders into.
+**Setup:** An update PR was merged with **squash** or **rebase**, and the next update changes the same lines again (typically `blueprint.parameters`).
 
-**Result:** **Conflict** in the new PR, although nobody edited those lines by hand. See the next section.
+**Result:** Possible **conflict** in the next PR. See below.
 
 ---
 
 ## Squash and rebase merges of update PRs
 
-**Known limitation (BDMD-5492, accepted).** Update PRs are designed to be merged with a **merge commit**. Squash and rebase merges work, but the *next* update PR may show conflicts that have to be resolved in the PR.
+**Known limitation (accepted).** Merge update PRs with a **merge commit**. The server still starts the next update from the right checkpoint, but after a squash or rebase merge the checkpoint commit is not in the integration branch history, so Git picks an older merge base and the next PR may conflict on lines the blueprint changes. Resolve them in the PR by taking the update branch's side; the next merge-commit merge makes later updates clean again.
 
-**Why.** The server always starts the next update from the right checkpoint: it compares the descriptor `blueprint` block on the integration branch with the checkpoint tags, so after a squash merge of `-r2` it still starts from `-r2`. But when the PR is merged, the 3-way baseline is chosen by **Git**, as the merge base of the two branches in the commit history:
-
-- With a **merge commit**, the `-r2` checkpoint commit is part of `main`'s history, so the merge base is `-r2` and the PR only carries the `-r2` → `-r3` changes.
-- With **squash** or **rebase**, `main` gets a *copy* of the `-r2` changes; the `-r2` commit itself never enters `main`'s history. The merge base falls back to the last checkpoint that was merged with a merge commit (often the instantiation checkpoint). Git then sees the `-r2` changes on **both** sides (on `main` as the squashed copy, on the update branch as its parent) together with the new `-r3` changes, and reports a conflict wherever they touch the same lines.
-
-```text
-          r2 ───────► r3        update/blueprint-v1.0.0-r3 (starts from r2: correct)
-         /
- base ──┤                       merge base = base, not r2
-         \
- main: M1 ──► S(r2) ──► …       S(r2) = squashed copy of the r2 changes
-```
-
-Observed in manual testing: after squash-merging `-r5`, the next parameters change (`-r6`) conflicted on the `environments` line of the descriptor; applying only the `-r5` → `-r6` change on top of `main` (a cherry-pick) was clean.
-
-**What to do today.**
-
-- Configure data-product repositories, or at least update PRs, to use **merge commits** ("Create a merge commit" on GitHub, "Merge commit" on GitLab, no fast-forward or semi-linear history for these branches).
-- If a squash- or rebase-merge already happened, resolve the conflicts in the next update PR: for the blueprint-owned lines (`blueprint.parameters`, rendered values), take the update branch's side.
-- Once an update PR is merged with a merge commit, later updates are clean again (the merge base moves to that checkpoint).
-
-**Possible future fix** (not implemented; do it if this becomes a real problem). When the resolved checkpoint commit is not an ancestor of the integration branch, build the update branch from the integration branch tip and **cherry-pick** the pure render diff (current checkpoint → next render) onto it, falling back to today's behaviour if the cherry-pick conflicts. This needs the ancestry check (deeper clones of the integration branch) and a squash/rebase test in `TagBasedThreeWayMergeIT` with overlapping changes.
+A possible fix, if this becomes a problem: when the checkpoint is not an ancestor of the integration branch, cherry-pick the render diff onto the branch tip.
 
 ---
 
