@@ -1,6 +1,5 @@
 package org.opendatamesh.platform.pp.blueprint.blueprintversion.services.usecases.updatedataproduct;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import org.opendatamesh.platform.git.exceptions.GitOperationException;
 import org.opendatamesh.platform.git.model.*;
 import org.opendatamesh.platform.git.provider.GitProvider;
@@ -89,11 +88,11 @@ class UpdateDataProductGitOutboundPortImpl implements UpdateDataProductGitOutbou
     }
 
     @Override
-    public Optional<JsonNode> readDescriptorBlueprint(
+    public Optional<org.opendatamesh.dpds.model.blueprint.Blueprint> readDescriptorBlueprint(
             Repository repository,
             RepositoryPointer pointer,
             String descriptorTemplatePath) {
-        AtomicReference<Optional<JsonNode>> blueprint = new AtomicReference<>(Optional.empty());
+        AtomicReference<Optional<org.opendatamesh.dpds.model.blueprint.Blueprint>> blueprint = new AtomicReference<>(Optional.empty());
         AtomicReference<UnreadableDescriptorException> unreadable = new AtomicReference<>();
         requireGitProvider().gitOperation().readRepository(
                 repository,

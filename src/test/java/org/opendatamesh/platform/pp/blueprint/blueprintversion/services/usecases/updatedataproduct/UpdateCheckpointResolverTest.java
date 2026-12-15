@@ -1,11 +1,10 @@
 package org.opendatamesh.platform.pp.blueprint.blueprintversion.services.usecases.updatedataproduct;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
+import org.opendatamesh.dpds.model.blueprint.Blueprint;
 import org.opendatamesh.platform.git.model.Repository;
 import org.opendatamesh.platform.git.model.RepositoryPointer;
 import org.opendatamesh.platform.git.model.RepositoryPointerBranch;
@@ -36,7 +35,7 @@ class UpdateCheckpointResolverTest {
     private static final String VERSION_UUID = "version-uuid-1.2.0";
 
     /** Descriptor blueprint block per pointer ("branch:main", "tag:blueprint-v1.2.0"). */
-    private final Map<String, JsonNode> blueprintByPointer = new HashMap<>();
+    private final Map<String, Blueprint> blueprintByPointer = new HashMap<>();
     private final List<String> readPointers = new ArrayList<>();
     private final Set<String> unparseable = new HashSet<>();
     private UpdateDataProductGitOutboundPort gitPort;
@@ -163,8 +162,8 @@ class UpdateCheckpointResolverTest {
     @Test
     void whenCandidateHasSameParametersButAnotherVersionUuidThenItDoesNotMatch() {
         onBranch("main", block("1.2.0", "tier", "gold"));
-        ObjectNode republished = block("1.2.0", "tier", "gold");
-        republished.put("blueprintVersionUuid", "another-uuid");
+        Blueprint republished = block("1.2.0", "tier", "gold");
+        republished.setBlueprintVersionUuid("another-uuid");
         atTag("blueprint-v1.2.0-r2", republished);
         atTag("blueprint-v1.2.0", block("1.2.0", "tier", "gold"));
 
@@ -186,8 +185,8 @@ class UpdateCheckpointResolverTest {
 
     @Test
     void whenBranchDescriptorRecordsAnotherBlueprintThenBadRequest() {
-        ObjectNode other = block("1.2.0", "tier", "gold");
-        other.put("blueprintName", "marketing");
+        Blueprint other = block("1.2.0", "tier", "gold");
+        other.setBlueprintName("marketing");
         onBranch("main", other);
 
         assertThatThrownBy(() -> resolve(null, List.of("blueprint-v1.2.0")))
@@ -272,11 +271,11 @@ class UpdateCheckpointResolverTest {
         return resolver.resolve(BLUEPRINT, "1.2.0", parametersOnly, rootTarget, descriptorTemplate, tagNames);
     }
 
-    private void onBranch(String branch, JsonNode blueprint) {
+    private void onBranch(String branch, Blueprint blueprint) {
         blueprintByPointer.put(pointerKey(new RepositoryPointerBranch(branch)), blueprint);
     }
 
-    private void atTag(String tag, JsonNode blueprint) {
+    private void atTag(String tag, Blueprint blueprint) {
         blueprintByPointer.put(pointerKey(new RepositoryPointerTag(tag)), blueprint);
     }
 
@@ -284,12 +283,12 @@ class UpdateCheckpointResolverTest {
         return (pointer instanceof RepositoryPointerBranch ? "branch:" : "tag:") + pointer.getRefValue();
     }
 
-    private static ObjectNode block(String versionNumber, String parameter, String value) {
-        ObjectNode blueprint = MAPPER.createObjectNode();
-        blueprint.put("blueprintName", BLUEPRINT);
-        blueprint.put("blueprintVersionNumber", versionNumber);
-        blueprint.put("blueprintVersionUuid", VERSION_UUID);
-        blueprint.putObject("parameters").put(parameter, value);
+    private static Blueprint block(String versionNumber, String parameter, String value) {
+        Blueprint blueprint = new Blueprint();
+        blueprint.setBlueprintName(BLUEPRINT);
+        blueprint.setBlueprintVersionNumber(versionNumber);
+        blueprint.setBlueprintVersionUuid(VERSION_UUID);
+        blueprint.setParameters(MAPPER.createObjectNode().put(parameter, value));
         return blueprint;
     }
 }

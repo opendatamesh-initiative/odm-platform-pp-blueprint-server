@@ -75,15 +75,15 @@ public class BlueprintDataProductDescriptorService {
 
     /**
      * Reads the {@code blueprint} lineage block of the rendered data product descriptor
-     * found under {@code repositoryRoot} at the rendered path of {@code descriptorTemplatePath}
-     * (JSON or YAML, detected as for enrichment). The block is returned as written in the file,
-     * additional properties included.
+     * found under {@code repositoryRoot} at the rendered path of {@code descriptorTemplatePath}.
+     * The descriptor is parsed with the DPDS parser (JSON or YAML, detected as for enrichment),
+     * so the block is read through the same model {@link #enrichDescriptorWithBlueprintMetadata} writes.
      *
      * @return the block, or empty when the descriptor file or its {@code blueprint} object is missing
      * @throws UnreadableDescriptorException when the descriptor exists but its format cannot be
      *                                       determined or it does not parse
      */
-    public Optional<JsonNode> readBlueprintLineage(Path repositoryRoot, String descriptorTemplatePath) {
+    public Optional<Blueprint> readBlueprintLineage(Path repositoryRoot, String descriptorTemplatePath) {
         String relativeDescriptorPath = renderedDescriptorRelativePath(descriptorTemplatePath);
         if (relativeDescriptorPath.isEmpty()) {
             return Optional.empty();
@@ -93,15 +93,14 @@ public class BlueprintDataProductDescriptorService {
             return Optional.empty();
         }
         byte[] bytes = readDescriptorBytes(descriptorFile);
-        JsonNode rootNode;
+        DataProductVersion descriptor;
         try {
             DescriptorFormat format = detectFormat(descriptorFile.getFileName().toString(), bytes);
-            rootNode = readDescriptorTree(descriptorFile, mapperFor(format), bytes);
+            descriptor = parseDpdsDescriptor(descriptorFile, format, bytes);
         } catch (InternalException e) {
             throw new UnreadableDescriptorException(relativeDescriptorPath, e);
         }
-        JsonNode blueprint = rootNode == null ? null : rootNode.get("blueprint");
-        return blueprint != null && blueprint.isObject() ? Optional.of(blueprint) : Optional.empty();
+        return descriptor == null ? Optional.empty() : Optional.ofNullable(descriptor.getblueprint());
     }
 
     private boolean hasDescriptorTemplate(BlueprintVersion blueprintVersion) {

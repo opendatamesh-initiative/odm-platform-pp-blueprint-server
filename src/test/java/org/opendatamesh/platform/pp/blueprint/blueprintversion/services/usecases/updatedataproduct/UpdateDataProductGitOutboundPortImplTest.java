@@ -1,6 +1,5 @@
 package org.opendatamesh.platform.pp.blueprint.blueprintversion.services.usecases.updatedataproduct;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -142,10 +141,10 @@ class UpdateDataProductGitOutboundPortImplTest {
                 """);
         serveCheckout(checkout);
 
-        Optional<JsonNode> blueprint = readDescriptorBlueprintWithBoundProvider("templates/descriptor.json.vm");
+        Optional<org.opendatamesh.dpds.model.blueprint.Blueprint> blueprint = readDescriptorBlueprintWithBoundProvider("templates/descriptor.json.vm");
 
         assertThat(blueprint).isPresent();
-        assertThat(blueprint.get().path("parameters").path("days").asInt()).isEqualTo(365);
+        assertThat(blueprint.get().getParameters().path("days").asInt()).isEqualTo(365);
     }
 
     @Test
@@ -160,11 +159,11 @@ class UpdateDataProductGitOutboundPortImplTest {
                 """);
         serveCheckout(checkout);
 
-        Optional<JsonNode> blueprint = readDescriptorBlueprintWithBoundProvider("./descriptor.yaml.vm");
+        Optional<org.opendatamesh.dpds.model.blueprint.Blueprint> blueprint = readDescriptorBlueprintWithBoundProvider("./descriptor.yaml.vm");
 
         assertThat(blueprint).isPresent();
-        assertThat(blueprint.get().path("blueprintVersionNumber").asText()).isEqualTo("1.2.0");
-        assertThat(blueprint.get().path("parameters").path("tier").asText()).isEqualTo("gold");
+        assertThat(blueprint.get().getBlueprintVersionNumber()).isEqualTo("1.2.0");
+        assertThat(blueprint.get().getParameters().path("tier").asText()).isEqualTo("gold");
     }
 
     @Test
@@ -182,8 +181,8 @@ class UpdateDataProductGitOutboundPortImplTest {
         return names.get();
     }
 
-    private Optional<JsonNode> readDescriptorBlueprintWithBoundProvider(String descriptorTemplatePath) {
-        AtomicReference<Optional<JsonNode>> blueprint = new AtomicReference<>();
+    private Optional<org.opendatamesh.dpds.model.blueprint.Blueprint> readDescriptorBlueprintWithBoundProvider(String descriptorTemplatePath) {
+        AtomicReference<Optional<org.opendatamesh.dpds.model.blueprint.Blueprint>> blueprint = new AtomicReference<>();
         withBoundProvider(() -> blueprint.set(port.readDescriptorBlueprint(
                 repository, new RepositoryPointerBranch("main"), descriptorTemplatePath)));
         return blueprint.get();

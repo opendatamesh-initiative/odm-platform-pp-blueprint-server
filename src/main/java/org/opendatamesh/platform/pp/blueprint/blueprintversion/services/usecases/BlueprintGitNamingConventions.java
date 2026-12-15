@@ -3,6 +3,8 @@ package org.opendatamesh.platform.pp.blueprint.blueprintversion.services.usecase
 import java.util.Collection;
 import java.util.OptionalInt;
 import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Domain naming and identity policy for Git operations on data-product repositories
@@ -59,28 +61,34 @@ public final class BlueprintGitNamingConventions {
     }
 
     /**
-     * Revision of {@code tagName} as a checkpoint of {@code versionNumber}: 1 for
-     * {@code blueprint-v<version>}, N for {@code blueprint-v<version>-r<N>} (N >= 2),
-     * empty for any other tag (other versions, {@code -rc1}, ...).
+     * Revision of {@code tagName} as a checkpoint of {@code versionNumber}, for example with version {@code 1.2.0}:
+     * <ul>
+     *   <li>{@code blueprint-v1.2.0} → 1</li>
+     *   <li>{@code blueprint-v1.2.0-r3} → 3</li>
+     *   <li>{@code blueprint-v1.2.0-r1}, {@code -r01}, {@code -rc1}, {@code blueprint-v1.2.10}, ... → empty
+     *       (not a checkpoint of this version)</li>
+     * </ul>
      */
     public static OptionalInt checkpointRevision(String tagName, String versionNumber) {
-        String firstRevisionTag = checkpointTag(versionNumber);
-        if (tagName == null || !tagName.startsWith(firstRevisionTag)) {
+        if (tagName == null) {
             return OptionalInt.empty();
         }
-        String suffix = tagName.substring(firstRevisionTag.length());
-        if (suffix.isEmpty()) {
-            return OptionalInt.of(1);
-        }
-        if (!suffix.startsWith(REVISION_SEPARATOR)) {
+        Matcher matcher = checkpointTagPattern(versionNumber).matcher(tagName);
+        if (!matcher.matches()) {
             return OptionalInt.empty();
         }
-        String digits = suffix.substring(REVISION_SEPARATOR.length());
-        if (digits.isEmpty() || digits.length() > 9 || digits.charAt(0) == '0' || !digits.chars().allMatch(c -> c >= '0' && c <= '9')) {
-            return OptionalInt.empty();
-        }
-        int revision = Integer.parseInt(digits);
-        return revision >= 2 ? OptionalInt.of(revision) : OptionalInt.empty();
+        String revision = matcher.group(1);
+        return OptionalInt.of(revision == null ? 1 : Integer.parseInt(revision));
+    }
+
+    /**
+     * {@code blueprint-v<version>}, optionally followed by {@code -r<N>}: N from 2 up, no leading zero,
+     * at most 9 digits (so it fits an int).
+     */
+    private static Pattern checkpointTagPattern(String versionNumber) {
+        return Pattern.compile(
+                Pattern.quote(checkpointTag(versionNumber))
+                        + "(?:" + Pattern.quote(REVISION_SEPARATOR) + "([2-9]|[1-9]\\d{1,8}))?");
     }
 
     /**

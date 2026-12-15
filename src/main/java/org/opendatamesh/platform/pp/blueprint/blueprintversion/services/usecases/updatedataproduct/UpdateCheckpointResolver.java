@@ -1,6 +1,6 @@
 package org.opendatamesh.platform.pp.blueprint.blueprintversion.services.usecases.updatedataproduct;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import org.opendatamesh.dpds.model.blueprint.Blueprint;
 import org.opendatamesh.platform.git.model.Repository;
 import org.opendatamesh.platform.git.model.RepositoryPointerBranch;
 import org.opendatamesh.platform.git.model.RepositoryPointerTag;
@@ -39,11 +39,6 @@ import java.util.Optional;
  * since the tags of one update are created together on all of them.
  */
 class UpdateCheckpointResolver {
-
-    static final String BLUEPRINT_NAME_FIELD = "blueprintName";
-    static final String BLUEPRINT_VERSION_NUMBER_FIELD = "blueprintVersionNumber";
-    static final String BLUEPRINT_VERSION_UUID_FIELD = "blueprintVersionUuid";
-    static final String PARAMETERS_FIELD = "parameters";
 
     record Resolution(String checkpointTag, List<String> warnings) {
     }
@@ -84,7 +79,7 @@ class UpdateCheckpointResolver {
         }
 
         String integrationBranch = integrationBranch(rootTarget);
-        Optional<JsonNode> branchLineage = readBranchLineage(repository, integrationBranch, descriptorTemplatePath);
+        Optional<Blueprint> branchLineage = readBranchLineage(repository, integrationBranch, descriptorTemplatePath);
         if (branchLineage.isEmpty()) {
             if (parametersOnly) {
                 throw new BadRequestException(
@@ -97,14 +92,14 @@ class UpdateCheckpointResolver {
                     "the data product descriptor on '%s' carries no blueprint lineage".formatted(integrationBranch),
                     fallback)));
         }
-        JsonNode branchBlueprint = branchLineage.get();
+        Blueprint branchBlueprint = branchLineage.get();
         requireBranchDescriptorOnCurrentVersion(
                 branchBlueprint, blueprintName, currentVersionNumber, integrationBranch, repository);
 
         List<String> candidates = checkpointCandidatesHighestFirst(existingTagNames, currentVersionNumber);
         List<String> skipped = new ArrayList<>();
         for (String candidate : candidates) {
-            Optional<JsonNode> candidateBlueprint = readCandidateLineage(repository, candidate, descriptorTemplatePath);
+            Optional<Blueprint> candidateBlueprint = readCandidateLineage(repository, candidate, descriptorTemplatePath);
             if (candidateBlueprint.isPresent() && sameRender(candidateBlueprint.get(), branchBlueprint)) {
                 List<String> warnings = skipped.stream()
                         .map(skippedTag -> skippedCheckpointWarning(skippedTag, integrationBranch, candidate))
@@ -120,16 +115,16 @@ class UpdateCheckpointResolver {
 
     /**
      * Two renders are the same when they come from the same blueprint version with the same parameters.
-     * Nodes are compared as parsed, which assumes the branch and tag descriptors have the same format
-     * (JSON vs YAML can parse the same number to different node types).
+     * Parameters are compared as parsed nodes, which assumes the branch and tag descriptors have the same
+     * format (JSON vs YAML can parse the same number to different node types).
      */
-    static boolean sameRender(JsonNode candidate, JsonNode branch) {
-        return Objects.equals(candidate.get(BLUEPRINT_VERSION_UUID_FIELD), branch.get(BLUEPRINT_VERSION_UUID_FIELD))
-                && Objects.equals(candidate.get(BLUEPRINT_VERSION_NUMBER_FIELD), branch.get(BLUEPRINT_VERSION_NUMBER_FIELD))
-                && Objects.equals(candidate.get(PARAMETERS_FIELD), branch.get(PARAMETERS_FIELD));
+    static boolean sameRender(Blueprint candidate, Blueprint branch) {
+        return Objects.equals(candidate.getBlueprintVersionUuid(), branch.getBlueprintVersionUuid())
+                && Objects.equals(candidate.getBlueprintVersionNumber(), branch.getBlueprintVersionNumber())
+                && Objects.equals(candidate.getParameters(), branch.getParameters());
     }
 
-    private Optional<JsonNode> readBranchLineage(
+    private Optional<Blueprint> readBranchLineage(
             Repository repository, String integrationBranch, String descriptorTemplatePath) {
         try {
             return gitPort.readDescriptorBlueprint(
@@ -145,7 +140,7 @@ class UpdateCheckpointResolver {
     /**
      * A checkpoint whose descriptor cannot be parsed cannot be the one the branch holds: not a match.
      */
-    private Optional<JsonNode> readCandidateLineage(Repository repository, String tag, String descriptorTemplatePath) {
+    private Optional<Blueprint> readCandidateLineage(Repository repository, String tag, String descriptorTemplatePath) {
         try {
             return gitPort.readDescriptorBlueprint(repository, new RepositoryPointerTag(tag), descriptorTemplatePath);
         } catch (UnreadableDescriptorException e) {
@@ -154,23 +149,25 @@ class UpdateCheckpointResolver {
     }
 
     private List<String> checkpointCandidatesHighestFirst(Collection<String> existingTagNames, String versionNumber) {
+        record Candidate(String tag, int revision) {
+        }
         return existingTagNames.stream()
-                .filter(name -> BlueprintGitNamingConventions.checkpointRevision(name, versionNumber).isPresent())
                 .distinct()
-                .sorted(Comparator.comparingInt(
-                        (String name) -> BlueprintGitNamingConventions.checkpointRevision(name, versionNumber).getAsInt())
-                        .reversed())
+                .flatMap(tag -> BlueprintGitNamingConventions.checkpointRevision(tag, versionNumber).stream()
+                        .mapToObj(revision -> new Candidate(tag, revision)))
+                .sorted(Comparator.comparingInt(Candidate::revision).reversed())
+                .map(Candidate::tag)
                 .toList();
     }
 
     private void requireBranchDescriptorOnCurrentVersion(
-            JsonNode branchBlueprint,
+            Blueprint branchBlueprint,
             String blueprintName,
             String currentVersionNumber,
             String integrationBranch,
             Repository repository) {
-        String recordedName = textOrNull(branchBlueprint, BLUEPRINT_NAME_FIELD);
-        String recordedVersion = textOrNull(branchBlueprint, BLUEPRINT_VERSION_NUMBER_FIELD);
+        String recordedName = branchBlueprint.getBlueprintName();
+        String recordedVersion = branchBlueprint.getBlueprintVersionNumber();
         if (!blueprintName.equals(recordedName) || !currentVersionNumber.equals(recordedVersion)) {
             throw new BadRequestException(
                     ("The data product descriptor on branch '%s' of repository '%s' records blueprint %s@%s, "
@@ -213,11 +210,6 @@ class UpdateCheckpointResolver {
         return ("The blueprint block of the data product descriptor on '%s' matches no checkpoint of blueprint %s@%s "
                 + "(it may have been edited by hand); this update starts from '%s'.")
                 .formatted(integrationBranch, blueprintName, currentVersionNumber, fallbackTag);
-    }
-
-    private static String textOrNull(JsonNode node, String field) {
-        JsonNode value = node.get(field);
-        return value == null || value.isNull() ? null : value.asText();
     }
 
     private static String repositoryIdentity(Repository repository) {

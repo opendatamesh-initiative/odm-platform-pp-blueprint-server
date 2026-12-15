@@ -1,6 +1,5 @@
 package org.opendatamesh.platform.pp.blueprint.blueprintversion.services.usecases.updatedataproduct;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import org.opendatamesh.platform.git.model.Repository;
 import org.opendatamesh.platform.git.model.RepositoryPointer;
 import org.opendatamesh.platform.pp.blueprint.blueprint.entities.Blueprint;
@@ -43,7 +42,7 @@ interface UpdateDataProductGitOutboundPort {
      * @throws org.opendatamesh.platform.pp.blueprint.blueprintversion.services.usecases.BlueprintDataProductDescriptorService.UnreadableDescriptorException
      *         when the descriptor exists but does not parse
      */
-    Optional<JsonNode> readDescriptorBlueprint(
+    Optional<org.opendatamesh.dpds.model.blueprint.Blueprint> readDescriptorBlueprint(
             Repository repository,
             RepositoryPointer pointer,
             String descriptorTemplatePath);
