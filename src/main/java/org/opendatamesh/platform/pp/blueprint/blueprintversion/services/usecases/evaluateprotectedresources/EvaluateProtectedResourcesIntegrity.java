@@ -2,6 +2,7 @@ package org.opendatamesh.platform.pp.blueprint.blueprintversion.services.usecase
 
 import org.opendatamesh.platform.pp.blueprint.blueprint.entities.BlueprintRepo;
 import org.opendatamesh.platform.pp.blueprint.blueprintversion.entities.BlueprintVersion;
+import org.opendatamesh.platform.pp.blueprint.blueprintversion.entities.ManifestSpec;
 import org.opendatamesh.platform.pp.blueprint.exceptions.NotFoundException;
 import org.opendatamesh.platform.pp.blueprint.manifest.model.Manifest;
 import org.opendatamesh.platform.pp.blueprint.manifest.model.ManifestProtectedResource;
@@ -48,6 +49,10 @@ class EvaluateProtectedResourcesIntegrity implements UseCase {
         try {
             BlueprintVersion blueprintVersion = loadBlueprintVersion();
             if (blueprintVersion == null) {
+                return;
+            }
+            if (ManifestSpec.isDocumentationOnly(blueprintVersion)) {
+                presentNotApplicable("This blueprint version is documentation only and does not declare protected resources");
                 return;
             }
             Manifest manifest = persistencyPort.readManifest(blueprintVersion);

@@ -26,6 +26,8 @@ import org.opendatamesh.platform.pp.blueprint.rest.v2.resources.blueprint.Bluepr
 import org.opendatamesh.platform.pp.blueprint.rest.v2.resources.blueprint.BlueprintRes;
 import org.opendatamesh.platform.pp.blueprint.rest.v2.resources.blueprint.BlueprintTypeRes;
 import org.opendatamesh.platform.pp.blueprint.rest.v2.resources.blueprintversion.BlueprintVersionRes;
+import org.opendatamesh.platform.pp.blueprint.rest.v2.resources.blueprintversion.usecases.publish.PublishBlueprintVersionCommandRes;
+import org.opendatamesh.platform.pp.blueprint.rest.v2.resources.blueprintversion.usecases.publish.PublishBlueprintVersionResponseRes;
 import org.opendatamesh.platform.pp.blueprint.old.v1.resources.PolicyEvaluationRequestRes;
 import org.opendatamesh.platform.pp.blueprint.old.v1.resources.PolicyEvaluationResultRes;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -192,6 +194,37 @@ public class ProtectedResourcesValidatorControllerIT extends BlueprintApplicatio
         assertThat(response.getBody().getEvaluationResult()).isTrue();
         assertThat(response.getBody().getOutputObject().getMessage()).contains("does not declare protected resources");
         deleteCreatedBlueprint(context);
+    }
+
+    /**
+     * Feature: Protected-resources integrity evaluation (BDMD-5491)
+     *
+     * Scenario: A documentation-only blueprint version is not applicable
+     *   Given a blueprint without a repository and a documentation-only version published for it
+     *   And the data product version has blueprint lineage for that version
+     *   When the validator evaluates the request
+     *   Then the response status is 200
+     *   And evaluationResult is true (the publish is never blocked)
+     *   And the message states the version is documentation only
+     *   And Git is never called
+     */
+    @Test
+    void lineageToDocumentationOnlyVersionReturnsNotApplicable() {
+        BlueprintContext context = createDocumentationOnlyBlueprintAndVersion("doc-only-lineage", "1.0.0");
+        try {
+            PolicyEvaluationRequestRes request = evaluationRequest(publicationEvent(
+                    "v1.0.0",
+                    lineageContent(context.blueprintName, context.versionNumber),
+                    productRepoNode()
+            ));
+            ResponseEntity<PolicyEvaluationResultRes> response = evaluate(request);
+            assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+            assertThat(response.getBody().getEvaluationResult()).isTrue();
+            assertThat(response.getBody().getOutputObject().getMessage()).contains("documentation only");
+            verify(gitProviderFactoryMock.getMockGitProvider(), never()).gitOperation();
+        } finally {
+            deleteCreatedBlueprint(context);
+        }
     }
 
     /**
@@ -1341,6 +1374,41 @@ public class ProtectedResourcesValidatorControllerIT extends BlueprintApplicatio
                 BlueprintVersionRes.class
         );
         assertThat(createdVersion.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        return new BlueprintContext(createdBlueprint.getBody().getUuid(), uniqueBlueprintName, version);
+    }
+
+    private BlueprintContext createDocumentationOnlyBlueprintAndVersion(String blueprintName, String version) {
+        String uniqueBlueprintName = blueprintName + "-" + UUID.randomUUID().toString().substring(0, 8);
+        BlueprintRes blueprint = new BlueprintRes();
+        blueprint.setName(uniqueBlueprintName);
+        blueprint.setDisplayName(uniqueBlueprintName + "-display");
+        blueprint.setDescription(uniqueBlueprintName + "-description");
+        blueprint.setBlueprintType(BlueprintTypeRes.BLUEPRINT);
+        ResponseEntity<BlueprintRes> createdBlueprint = rest.postForEntity(
+                apiUrl(RoutesV2.BLUEPRINTS),
+                new HttpEntity<>(blueprint),
+                BlueprintRes.class
+        );
+        assertThat(createdBlueprint.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+
+        PublishBlueprintVersionCommandRes command = new PublishBlueprintVersionCommandRes();
+        PublishBlueprintVersionCommandRes.BlueprintVersion blueprintVersion = new PublishBlueprintVersionCommandRes.BlueprintVersion();
+        blueprintVersion.setName(uniqueBlueprintName + "-version");
+        blueprintVersion.setDescription("release notes");
+        blueprintVersion.setReadme("# Documentation");
+        blueprintVersion.setVersionNumber(version);
+        blueprintVersion.setCreatedBy("it-created-by");
+        PublishBlueprintVersionCommandRes.BlueprintVersion.Blueprint blueprintRef =
+                new PublishBlueprintVersionCommandRes.BlueprintVersion.Blueprint();
+        blueprintRef.setUuid(createdBlueprint.getBody().getUuid());
+        blueprintVersion.setBlueprint(blueprintRef);
+        command.setBlueprintVersion(blueprintVersion);
+        ResponseEntity<PublishBlueprintVersionResponseRes> published = rest.postForEntity(
+                apiUrl(RoutesV2.BLUEPRINT_VERSIONS_PUBLISH),
+                new HttpEntity<>(command),
+                PublishBlueprintVersionResponseRes.class
+        );
+        assertThat(published.getStatusCode()).isEqualTo(HttpStatus.CREATED);
         return new BlueprintContext(createdBlueprint.getBody().getUuid(), uniqueBlueprintName, version);
     }
 

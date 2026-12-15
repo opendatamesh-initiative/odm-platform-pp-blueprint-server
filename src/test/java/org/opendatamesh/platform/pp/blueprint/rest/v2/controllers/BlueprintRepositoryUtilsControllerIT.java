@@ -870,6 +870,79 @@ BlueprintRes.BlueprintRepoRes blueprintRepo = new BlueprintRes.BlueprintRepoRes(
         rest.delete(apiUrl(RoutesV2.BLUEPRINTS, "/" + blueprintUuid));
     }
 
+    /**
+     * BDMD-5491 — Initialize repository content of a documentation-only blueprint
+     * Given a blueprint without a linked repository
+     * When the client POSTs a valid init command
+     * Then the response status is 400 and the message states the blueprint has no repository
+     */
+    @Test
+    void whenInitRepositoryContentForDocumentationOnlyBlueprintThenReturnsBadRequest() {
+        String blueprintUuid = createDocumentationOnlyBlueprint(
+                "whenInitRepositoryContentForDocumentationOnlyBlueprintThenReturnsBadRequest");
+        try {
+            InitRepositoryCommandRes body = new InitRepositoryCommandRes();
+            body.setAuthorName("Test Author");
+            body.setAuthorEmail("author@example.com");
+            InitRepositoryCommandRes.RepositoryResource resource = new InitRepositoryCommandRes.RepositoryResource();
+            resource.setFilePath("a.yaml");
+            resource.setFileContent("k: v\n");
+            body.getResources().add(resource);
+
+            ResponseEntity<String> response = rest.exchange(
+                    apiUrl(RoutesV2.BLUEPRINTS, "/" + blueprintUuid + "/repository-content"),
+                    HttpMethod.POST,
+                    new HttpEntity<>(body, createJsonGitProviderHeaders()),
+                    String.class
+            );
+
+            assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+            assertThat(response.getBody()).contains("Blueprint does not have an associated repository");
+        } finally {
+            rest.delete(apiUrl(RoutesV2.BLUEPRINTS, "/" + blueprintUuid));
+        }
+    }
+
+    /**
+     * BDMD-5491 — Read repository content of a documentation-only blueprint
+     * Given a blueprint without a linked repository
+     * When the client GETs its repository content
+     * Then the response status is 400 and the message states the blueprint has no repository
+     */
+    @Test
+    void whenReadRepositoryContentForDocumentationOnlyBlueprintThenReturnsBadRequest() {
+        String blueprintUuid = createDocumentationOnlyBlueprint(
+                "whenReadRepositoryContentForDocumentationOnlyBlueprintThenReturnsBadRequest");
+        try {
+            ResponseEntity<String> response = rest.exchange(
+                    buildGetRepositoryContentUrl(blueprintUuid, "main", null, null, null),
+                    HttpMethod.GET,
+                    new HttpEntity<>(createJsonGitProviderHeaders()),
+                    String.class
+            );
+
+            assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+            assertThat(response.getBody()).contains("Blueprint does not have an associated repository");
+        } finally {
+            rest.delete(apiUrl(RoutesV2.BLUEPRINTS, "/" + blueprintUuid));
+        }
+    }
+
+    private String createDocumentationOnlyBlueprint(String namePrefix) {
+        BlueprintRes blueprint = new BlueprintRes();
+        blueprint.setName(namePrefix + "-bp");
+        blueprint.setDisplayName(namePrefix + "-display");
+        blueprint.setDescription(namePrefix + "-description");
+        blueprint.setBlueprintType(BlueprintTypeRes.BLUEPRINT);
+        ResponseEntity<BlueprintRes> createResponse = rest.postForEntity(
+                apiUrl(RoutesV2.BLUEPRINTS),
+                new HttpEntity<>(blueprint),
+                BlueprintRes.class
+        );
+        assertThat(createResponse.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        return createResponse.getBody().getUuid();
+    }
+
     private void stubGitCloneToTempDir(Path tempDir) {
         GitProvider mockGitProvider = gitProviderFactoryMock.getMockGitProvider();
         GitOperation mockGitOperation = Mockito.mock(GitOperation.class);

@@ -24,6 +24,14 @@ public class BlueprintVersionShortRes extends VersionedRes {
     @Schema(description = "The tag of the blueprint version")
     private String tag;
 
+    @Schema(description = "The specification of the version content: the manifest spec (e.g. odm-blueprint-manifest) for versions "
+            + "published from Git, or odm-blueprint-documentation for documentation-only versions (published for a blueprint "
+            + "without a repository; README only, cannot be instantiated or used to update a data product)")
+    private String spec;
+
+    @Schema(description = "The version of the specification of the version content")
+    private String specVersion;
+
     @Schema(description = "The manifest version number")
     private String versionNumber;
 
@@ -95,6 +103,22 @@ public class BlueprintVersionShortRes extends VersionedRes {
 
     public void setTag(String tag) {
         this.tag = tag;
+    }
+
+    public String getSpec() {
+        return spec;
+    }
+
+    public void setSpec(String spec) {
+        this.spec = spec;
+    }
+
+    public String getSpecVersion() {
+        return specVersion;
+    }
+
+    public void setSpecVersion(String specVersion) {
+        this.specVersion = specVersion;
     }
 
     public String getVersionNumber() {

@@ -28,6 +28,10 @@ public class BlueprintRes extends VersionedRes {
     )
     private BlueprintTypeRes blueprintType;
 
+    @Schema(description = "The Git repository of the blueprint. Omit (null) to register a documentation-only blueprint: "
+            + "its versions are documentation only (README typed on publish, no manifest); tags, parameters, instantiation, "
+            + "data product updates and repository content are not available until a repository is linked.",
+            requiredMode = Schema.RequiredMode.NOT_REQUIRED)
     private BlueprintRepoRes blueprintRepo;
 
     @Schema(description = "Catalog labels assigned to this blueprint")

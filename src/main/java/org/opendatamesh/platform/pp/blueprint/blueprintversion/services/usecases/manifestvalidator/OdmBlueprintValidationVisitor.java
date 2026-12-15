@@ -1,6 +1,7 @@
 package org.opendatamesh.platform.pp.blueprint.blueprintversion.services.usecases.manifestvalidator;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import org.opendatamesh.platform.pp.blueprint.blueprintversion.entities.ManifestSpec;
 import org.opendatamesh.platform.pp.blueprint.manifest.model.Manifest;
 import org.opendatamesh.platform.pp.blueprint.manifest.model.ManifestComposition;
 import org.opendatamesh.platform.pp.blueprint.manifest.model.ManifestParameter;
@@ -23,7 +24,6 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.regex.Pattern;
 
 /**
  * Structural validator for an odm-blueprint-manifest.
@@ -53,11 +53,6 @@ class OdmBlueprintValidationVisitor implements ManifestVisitor, ManifestParamete
         this.context = context;
         this.state = new OdmBlueprintManifestValidatorState();
     }
-
-    private static final Pattern SEMVER = Pattern.compile(
-            "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)"
-                    + "(?:-((?:0|[1-9]\\d*|\\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\\.(?:0|[1-9]\\d*|\\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?"
-                    + "(?:\\+([0-9a-zA-Z-]+(?:\\.[0-9a-zA-Z-]+)*))?$");
 
     @Override
     public void visit(Manifest manifest) {
@@ -658,7 +653,7 @@ class OdmBlueprintValidationVisitor implements ManifestVisitor, ManifestParamete
 
         if (!hasText(manifest.getSpecVersion())) {
             context.addError("specVersion", "Manifest specVersion is required");
-        } else if (!SEMVER.matcher(manifest.getSpecVersion().trim()).matches()) {
+        } else if (!ManifestSpec.SEMVER.matcher(manifest.getSpecVersion().trim()).matches()) {
             context.addError("specVersion", "Manifest specVersion must follow semantic versioning");
         }
 
@@ -666,7 +661,7 @@ class OdmBlueprintValidationVisitor implements ManifestVisitor, ManifestParamete
 
         if (!hasText(manifest.getVersion())) {
             context.addError("version", "Manifest version is required");
-        } else if (!SEMVER.matcher(manifest.getVersion().trim()).matches()) {
+        } else if (!ManifestSpec.SEMVER.matcher(manifest.getVersion().trim()).matches()) {
             context.addError("version", "Manifest version must follow semantic versioning");
         }
     }

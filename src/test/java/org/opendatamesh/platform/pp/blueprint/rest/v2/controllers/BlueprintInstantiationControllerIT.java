@@ -28,10 +28,13 @@ import org.opendatamesh.platform.pp.blueprint.rest.v2.resources.blueprint.Bluepr
 import org.opendatamesh.platform.pp.blueprint.rest.v2.resources.blueprint.BlueprintRepoProviderTypeRes;
 import org.opendatamesh.platform.pp.blueprint.rest.v2.resources.blueprint.BlueprintTypeRes;
 import org.opendatamesh.platform.pp.blueprint.rest.v2.resources.blueprint.BlueprintRes;
+import org.opendatamesh.platform.pp.blueprint.rest.v2.resources.blueprint.usecases.updatedocumentationfields.BlueprintUpdateDocumentationFieldsCommandRes;
 import org.opendatamesh.platform.pp.blueprint.rest.v2.resources.blueprintversion.BlueprintVersionRes;
 import org.opendatamesh.platform.pp.blueprint.rest.v2.resources.blueprintversion.usecases.instantiate.InstantiateBlueprintVersionCommandRes;
 import org.opendatamesh.platform.pp.blueprint.rest.v2.resources.blueprintversion.usecases.instantiate.InstantiateBlueprintVersionResponseRes;
 import org.opendatamesh.platform.pp.blueprint.rest.v2.resources.blueprintversion.usecases.instantiate.InstantiateBlueprintVersionTargetRepositoryRes;
+import org.opendatamesh.platform.pp.blueprint.rest.v2.resources.blueprintversion.usecases.publish.PublishBlueprintVersionCommandRes;
+import org.opendatamesh.platform.pp.blueprint.rest.v2.resources.blueprintversion.usecases.publish.PublishBlueprintVersionResponseRes;
 import org.opendatamesh.platform.pp.blueprint.rest.v2.resources.gitproviders.RepositoryRes;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.*;
@@ -1771,6 +1774,189 @@ public class BlueprintInstantiationControllerIT extends BlueprintApplicationIT {
         deleteCreatedBlueprint(storage.toContext());
     }
 
+    /**
+     * BDMD-5491 — Instantiation refused for a documentation-only blueprint.
+     * Given a blueprint without a linked repository (and a version stored through the CRUD API)
+     * When the client instantiates it
+     * Then the response status is 400 and the message states the blueprint has no repository
+     */
+    @Test
+    void whenInstantiateDocumentationOnlyBlueprintThenReturn400() throws Exception {
+        BlueprintContext context = createBlueprintAndVersion("doc-only-instantiate", "1.0.0",
+                manifestMonorepoNoComposition(), (BlueprintRes.BlueprintRepoRes) null);
+        try {
+            ResponseEntity<String> response = rest.exchange(
+                    apiUrl(RoutesV2.BLUEPRINT_VERSIONS_INSTANTIATE),
+                    HttpMethod.POST,
+                    new HttpEntity<>(buildInstantiateRequest(context.blueprintName, context.versionNumber, "prod", 365),
+                            jsonHeaders()),
+                    String.class);
+
+            assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+            assertThat(response.getBody()).contains("Blueprint does not have an associated repository");
+            assertThat(response.getBody()).doesNotContain("Descriptor template path is required");
+        } finally {
+            deleteCreatedBlueprint(context);
+        }
+    }
+
+    /**
+     * BDMD-5491 — Instantiation refused for a documentation-only version.
+     * Given a blueprint without a repository and a documentation-only version published for it
+     * When the client instantiates that version
+     * Then the response status is 400 and the message states the version is documentation only
+     */
+    @Test
+    void whenInstantiateDocumentationOnlyVersionThenReturn400() throws Exception {
+        BlueprintContext context = createDocumentationOnlyVersion("doc-only-version", BlueprintTypeRes.BLUEPRINT, "1.0.0");
+        try {
+            ResponseEntity<String> response = instantiate(
+                    buildInstantiateRequest(context.blueprintName, context.versionNumber, "prod", 365));
+
+            assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+            assertThat(response.getBody()).contains(
+                    "Blueprint version 1.0.0 of " + context.blueprintName + " is documentation only and cannot be instantiated");
+        } finally {
+            deleteCreatedBlueprint(context);
+        }
+    }
+
+    /**
+     * BDMD-5491 — Repository linked later: the documentation-only version stays documentation only.
+     * Given a documentation-only blueprint with a documentation-only version
+     * When a repository is linked to the blueprint and the client instantiates that version
+     * Then the response status is 400 and the message states the version is documentation only
+     */
+    @Test
+    void whenInstantiateDocumentationOnlyVersionAfterRepositoryLinkedThenReturn400() throws Exception {
+        BlueprintContext context = createDocumentationOnlyVersion("doc-only-linked", BlueprintTypeRes.BLUEPRINT, "0.1.0");
+        try {
+            linkRepository(context.blueprintUuid, context.blueprintName);
+
+            ResponseEntity<String> response = instantiate(
+                    buildInstantiateRequest(context.blueprintName, context.versionNumber, "prod", 365));
+
+            assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+            assertThat(response.getBody()).contains("is documentation only and cannot be instantiated");
+        } finally {
+            deleteCreatedBlueprint(context);
+        }
+    }
+
+    /*
+     * BDMD-5491 — A documentation-only module version cannot be composed
+     * Scenario: Instantiating a parent whose composition references a documentation-only module version fails before Git
+     *   Given the parent was stored with a reference to a documentation-only module version
+     *   When instantiate runs
+     *   Then 400 states that the entry references a documentation-only version and does not clone targets
+     */
+    @Test
+    void whenInstantiateComposingDocumentationOnlyModuleVersionThenReturn400() throws Exception {
+        BlueprintContext storage = createDocumentationOnlyVersion("doc-only-module", BlueprintTypeRes.MODULE, "3.0.1");
+        ModuleBlueprint serving = createPublishedModule("odm-blueprint-api-skeleton", "1.4.0");
+        ObjectNode parentManifest = (ObjectNode) manifestMonorepoWithComposition();
+        rewriteCompositionRefs(parentManifest, storage, serving.toContext());
+        BlueprintContext parent = createBlueprintAndVersion("full-stack-dp", "2.1.0", parentManifest);
+
+        GitProvider mockGitProvider = gitProviderFactoryMock.getMockGitProvider();
+        GitOperation mockGitOperation = Mockito.mock(GitOperation.class);
+        when(mockGitProvider.gitOperation()).thenReturn(mockGitOperation);
+        try {
+            InstantiateBlueprintVersionCommandRes request = buildInstantiateRequest(
+                    parent.blueprintName, parent.versionNumber, "acme-lake", null);
+            request.setParameters(Map.of(
+                    "projectSlug", OBJECT_MAPPER.valueToTree("acme-lake"),
+                    "enablePiiMasking", OBJECT_MAPPER.valueToTree(true)));
+
+            ResponseEntity<String> response = instantiate(request);
+
+            assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+            assertThat(response.getBody()).contains("references a documentation-only version");
+            assertThat(response.getBody()).doesNotContain("not a monorepo with no composition");
+            verify(mockGitOperation, never()).readRepository(any(), any(), any());
+        } finally {
+            deleteCreatedBlueprint(parent);
+            deleteCreatedBlueprint(storage);
+            deleteCreatedBlueprint(serving.toContext());
+        }
+    }
+
+    private ResponseEntity<String> instantiate(InstantiateBlueprintVersionCommandRes request) {
+        return rest.exchange(
+                apiUrl(RoutesV2.BLUEPRINT_VERSIONS_INSTANTIATE),
+                HttpMethod.POST,
+                new HttpEntity<>(request, jsonHeaders()),
+                String.class);
+    }
+
+    private BlueprintContext createDocumentationOnlyVersion(String blueprintName, BlueprintTypeRes blueprintType, String version) {
+        String uniqueBlueprintName = blueprintName + "-" + UUID.randomUUID().toString().substring(0, 8);
+        BlueprintRes blueprint = new BlueprintRes();
+        blueprint.setName(uniqueBlueprintName);
+        blueprint.setDisplayName(uniqueBlueprintName + "-display");
+        blueprint.setDescription(uniqueBlueprintName + "-description");
+        blueprint.setBlueprintType(blueprintType);
+        ResponseEntity<BlueprintRes> createdBlueprint = rest.postForEntity(
+                apiUrl(RoutesV2.BLUEPRINTS),
+                new HttpEntity<>(blueprint),
+                BlueprintRes.class);
+        assertThat(createdBlueprint.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+
+        PublishBlueprintVersionCommandRes command = new PublishBlueprintVersionCommandRes();
+        PublishBlueprintVersionCommandRes.BlueprintVersion blueprintVersion = new PublishBlueprintVersionCommandRes.BlueprintVersion();
+        blueprintVersion.setName(uniqueBlueprintName + "-version");
+        blueprintVersion.setDescription("release notes");
+        blueprintVersion.setReadme("# Documentation");
+        blueprintVersion.setVersionNumber(version);
+        blueprintVersion.setCreatedBy("it-created-by");
+        PublishBlueprintVersionCommandRes.BlueprintVersion.Blueprint blueprintRef =
+                new PublishBlueprintVersionCommandRes.BlueprintVersion.Blueprint();
+        blueprintRef.setUuid(createdBlueprint.getBody().getUuid());
+        blueprintVersion.setBlueprint(blueprintRef);
+        command.setBlueprintVersion(blueprintVersion);
+        ResponseEntity<PublishBlueprintVersionResponseRes> published = rest.postForEntity(
+                apiUrl(RoutesV2.BLUEPRINT_VERSIONS_PUBLISH),
+                new HttpEntity<>(command),
+                PublishBlueprintVersionResponseRes.class);
+        assertThat(published.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        assertThat(published.getBody().getBlueprintVersion().getSpec()).isEqualTo("odm-blueprint-documentation");
+
+        return new BlueprintContext(
+                createdBlueprint.getBody().getUuid(),
+                uniqueBlueprintName,
+                version,
+                published.getBody().getBlueprintVersion().getUuid());
+    }
+
+    private void linkRepository(String blueprintUuid, String displayName) {
+        BlueprintRes.BlueprintRepoRes source = buildBlueprintRepo();
+        BlueprintUpdateDocumentationFieldsCommandRes.BlueprintRepo repo =
+                new BlueprintUpdateDocumentationFieldsCommandRes.BlueprintRepo();
+        repo.setExternalIdentifier(source.getExternalIdentifier());
+        repo.setName(source.getName());
+        repo.setDescription(source.getDescription());
+        repo.setManifestRootPath(source.getManifestRootPath());
+        repo.setDescriptorTemplatePath(source.getDescriptorTemplatePath());
+        repo.setReadmePath(source.getReadmePath());
+        repo.setRemoteUrlHttp(source.getRemoteUrlHttp());
+        repo.setRemoteUrlSsh(source.getRemoteUrlSsh());
+        repo.setDefaultBranch(source.getDefaultBranch());
+        repo.setProviderType(source.getProviderType());
+        repo.setProviderBaseUrl(source.getProviderBaseUrl());
+        repo.setOwnerId(source.getOwnerId());
+        repo.setOwnerType(source.getOwnerType());
+        BlueprintUpdateDocumentationFieldsCommandRes command = new BlueprintUpdateDocumentationFieldsCommandRes();
+        command.setUuid(blueprintUuid);
+        command.setDisplayName(displayName + "-display");
+        command.setDescription(displayName + "-description");
+        command.setBlueprintRepo(repo);
+        ResponseEntity<String> response = rest.postForEntity(
+                apiUrl(RoutesV2.BLUEPRINTS, "/update-documentation-fields"),
+                new HttpEntity<>(command, jsonHeaders()),
+                String.class);
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+    }
+
     private void assertInstantiateInvalidManifestReturns400WithHint(
             String classpathManifest,
             String expectedProblemFragment,
@@ -1999,6 +2185,16 @@ public class BlueprintInstantiationControllerIT extends BlueprintApplicationIT {
             JsonNode manifestContent,
             String descriptorTemplatePath)
             throws Exception {
+        return createBlueprintAndVersion(blueprintName, version, manifestContent,
+                buildBlueprintRepo(descriptorTemplatePath));
+    }
+
+    private BlueprintContext createBlueprintAndVersion(
+            String blueprintName,
+            String version,
+            JsonNode manifestContent,
+            BlueprintRes.BlueprintRepoRes blueprintRepo)
+            throws Exception {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         String uniqueBlueprintName = blueprintName + "-" + suffix;
         ObjectNode content = (ObjectNode) manifestContent.deepCopy();
@@ -2010,7 +2206,7 @@ public class BlueprintInstantiationControllerIT extends BlueprintApplicationIT {
         blueprint.setDisplayName(prefix + "-display");
         blueprint.setDescription(prefix + "-description");
         blueprint.setBlueprintType(BlueprintTypeRes.BLUEPRINT);
-        blueprint.setBlueprintRepo(buildBlueprintRepo(descriptorTemplatePath));
+        blueprint.setBlueprintRepo(blueprintRepo);
 
         ResponseEntity<BlueprintRes> createdBlueprint = rest.postForEntity(
                 apiUrl(RoutesV2.BLUEPRINTS),

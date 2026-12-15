@@ -420,6 +420,252 @@ public class BlueprintUseCaseControllerIT extends BlueprintApplicationIT {
         }
     }
 
+    /**
+     * BDMD-5491 — Register a documentation-only blueprint (no repository)
+     * Then the response is 201 and GET returns no repository
+     */
+    @Test
+    public void whenRegisterDocumentationOnlyBlueprintThenReturn201() {
+        String namePrefix = "whenRegisterDocumentationOnlyBlueprintThenReturn201";
+        BlueprintRes blueprint = documentationOnlyBlueprint(namePrefix, BlueprintTypeRes.BLUEPRINT);
+
+        ResponseEntity<RegisterBlueprintResponseRes> registered = register(blueprint);
+
+        assertThat(registered.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        String blueprintUuid = registered.getBody().getBlueprint().getUuid();
+        try {
+            assertThat(registered.getBody().getBlueprint().getBlueprintRepo()).isNull();
+
+            BlueprintRes stored = getBlueprint(blueprintUuid);
+            assertThat(stored.getBlueprintRepo()).isNull();
+            assertThat(stored.getBlueprintType()).isEqualTo(BlueprintTypeRes.BLUEPRINT);
+        } finally {
+            rest.delete(apiUrl(RoutesV2.BLUEPRINTS, "/" + blueprintUuid));
+        }
+    }
+
+    /**
+     * BDMD-5491 — Register a documentation-only Blueprint module (D4)
+     */
+    @Test
+    public void whenRegisterDocumentationOnlyModuleThenReturn201() {
+        String namePrefix = "whenRegisterDocumentationOnlyModuleThenReturn201";
+
+        ResponseEntity<RegisterBlueprintResponseRes> registered =
+                register(documentationOnlyBlueprint(namePrefix, BlueprintTypeRes.MODULE));
+
+        assertThat(registered.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        String blueprintUuid = registered.getBody().getBlueprint().getUuid();
+        try {
+            BlueprintRes stored = getBlueprint(blueprintUuid);
+            assertThat(stored.getBlueprintType()).isEqualTo(BlueprintTypeRes.MODULE);
+            assertThat(stored.getBlueprintRepo()).isNull();
+        } finally {
+            rest.delete(apiUrl(RoutesV2.BLUEPRINTS, "/" + blueprintUuid));
+        }
+    }
+
+    /**
+     * BDMD-5491 — Type checks still apply when a repository is present
+     * Given a Blueprint with a repository but without descriptorTemplatePath
+     * When the client registers it
+     * Then the response is 400
+     */
+    @Test
+    public void whenRegisterBlueprintWithRepoWithoutDescriptorTemplatePathThenReturn400() {
+        String namePrefix = "whenRegisterBlueprintWithRepoWithoutDescriptorTemplatePathThenReturn400";
+        BlueprintRes blueprint = validBlueprintWithRepo(namePrefix);
+        blueprint.getBlueprintRepo().setDescriptorTemplatePath(null);
+
+        RegisterBlueprintCommandRes command = new RegisterBlueprintCommandRes();
+        command.setBlueprint(blueprint);
+        ResponseEntity<String> response = rest.postForEntity(
+                apiUrl(RoutesV2.BLUEPRINT_REGISTER),
+                new HttpEntity<>(command, jsonHeaders()),
+                String.class
+        );
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(response.getBody()).contains("Descriptor template path is required for a Blueprint");
+    }
+
+    /**
+     * BDMD-5491 — Repository validation stays all-or-nothing when a repository is present
+     */
+    @Test
+    public void whenRegisterBlueprintWithIncompleteRepoThenReturn400() {
+        String namePrefix = "whenRegisterBlueprintWithIncompleteRepoThenReturn400";
+        BlueprintRes blueprint = validBlueprintWithRepo(namePrefix);
+        blueprint.getBlueprintRepo().setRemoteUrlHttp(null);
+
+        RegisterBlueprintCommandRes command = new RegisterBlueprintCommandRes();
+        command.setBlueprint(blueprint);
+        ResponseEntity<String> response = rest.postForEntity(
+                apiUrl(RoutesV2.BLUEPRINT_REGISTER),
+                new HttpEntity<>(command, jsonHeaders()),
+                String.class
+        );
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(response.getBody()).contains("HTTP remote URL is required");
+    }
+
+    /**
+     * BDMD-5491 — Update a documentation-only blueprint without a repository
+     * Then the documentation fields are updated and the blueprint stays without repository
+     */
+    @Test
+    public void whenUpdateDocumentationOnlyBlueprintWithoutRepoThenStaysDocumentationOnly() {
+        String namePrefix = "whenUpdateDocumentationOnlyBlueprintWithoutRepoThenStaysDocumentationOnly";
+        ResponseEntity<RegisterBlueprintResponseRes> registered =
+                register(documentationOnlyBlueprint(namePrefix, BlueprintTypeRes.BLUEPRINT));
+        assertThat(registered.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        String blueprintUuid = registered.getBody().getBlueprint().getUuid();
+
+        try {
+            ResponseEntity<UpdateBlueprintDocumentationFieldsResponseRes> updated =
+                    update(updateCommand(blueprintUuid, namePrefix + "-display-1"));
+            assertThat(updated.getStatusCode()).isEqualTo(HttpStatus.OK);
+            assertThat(updated.getBody().getBlueprint().getDisplayName()).isEqualTo(namePrefix + "-display-1");
+            assertThat(updated.getBody().getBlueprint().getBlueprintRepo()).isNull();
+
+            BlueprintRes after = getBlueprint(blueprintUuid);
+            assertThat(after.getBlueprintRepo()).isNull();
+            assertThat(after.getDisplayName()).isEqualTo(namePrefix + "-display-1");
+            assertThat(after.getDescription()).isEqualTo(namePrefix + "-display-1-description");
+        } finally {
+            rest.delete(apiUrl(RoutesV2.BLUEPRINTS, "/" + blueprintUuid));
+        }
+    }
+
+    /**
+     * BDMD-5491 — Link a repository later (documentation only to Git)
+     */
+    @Test
+    public void whenUpdateDocumentationOnlyBlueprintWithRepoThenRepoLinked() {
+        String namePrefix = "whenUpdateDocumentationOnlyBlueprintWithRepoThenRepoLinked";
+        ResponseEntity<RegisterBlueprintResponseRes> registered =
+                register(documentationOnlyBlueprint(namePrefix, BlueprintTypeRes.BLUEPRINT));
+        assertThat(registered.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        String blueprintUuid = registered.getBody().getBlueprint().getUuid();
+
+        try {
+            BlueprintUpdateDocumentationFieldsCommandRes command = updateCommand(blueprintUuid, namePrefix + "-display");
+            command.setBlueprintRepo(updateRepo("/template"));
+
+            ResponseEntity<UpdateBlueprintDocumentationFieldsResponseRes> post = update(command);
+
+            assertThat(post.getStatusCode()).isEqualTo(HttpStatus.OK);
+            BlueprintRes after = getBlueprint(blueprintUuid);
+            assertThat(after.getBlueprintRepo()).isNotNull();
+            assertThat(after.getBlueprintRepo().getExternalIdentifier()).isEqualTo("ext-id-linked");
+            assertThat(after.getBlueprintRepo().getDescriptorTemplatePath()).isEqualTo("/template");
+        } finally {
+            rest.delete(apiUrl(RoutesV2.BLUEPRINTS, "/" + blueprintUuid));
+        }
+    }
+
+    /**
+     * BDMD-5491 — Linking a repository still applies the type checks
+     * Given a documentation-only Blueprint
+     * When the client links a repository without descriptorTemplatePath
+     * Then the response is 400 and the blueprint stays documentation only
+     */
+    @Test
+    public void whenLinkRepoWithoutDescriptorTemplatePathToDocumentationOnlyBlueprintThenReturn400() {
+        String namePrefix = "whenLinkRepoWithoutDescriptorTemplatePathToDocumentationOnlyBlueprintThenReturn400";
+        ResponseEntity<RegisterBlueprintResponseRes> registered =
+                register(documentationOnlyBlueprint(namePrefix, BlueprintTypeRes.BLUEPRINT));
+        assertThat(registered.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        String blueprintUuid = registered.getBody().getBlueprint().getUuid();
+
+        try {
+            BlueprintUpdateDocumentationFieldsCommandRes command = updateCommand(blueprintUuid, namePrefix + "-display");
+            command.setBlueprintRepo(updateRepo(null));
+
+            ResponseEntity<String> response = rest.postForEntity(
+                    apiUrl(RoutesV2.BLUEPRINTS, "/update-documentation-fields"),
+                    new HttpEntity<>(command, jsonHeaders()),
+                    String.class
+            );
+
+            assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+            assertThat(response.getBody()).contains("Descriptor template path is required for a Blueprint");
+            assertThat(getBlueprint(blueprintUuid).getBlueprintRepo()).isNull();
+        } finally {
+            rest.delete(apiUrl(RoutesV2.BLUEPRINTS, "/" + blueprintUuid));
+        }
+    }
+
+    private static BlueprintRes documentationOnlyBlueprint(String namePrefix, BlueprintTypeRes blueprintType) {
+        BlueprintRes blueprint = new BlueprintRes();
+        blueprint.setName(namePrefix + "-bp");
+        blueprint.setDisplayName(namePrefix + "-display");
+        blueprint.setDescription(namePrefix + "-description");
+        blueprint.setBlueprintType(blueprintType);
+        return blueprint;
+    }
+
+    private static BlueprintUpdateDocumentationFieldsCommandRes updateCommand(String blueprintUuid, String displayName) {
+        BlueprintUpdateDocumentationFieldsCommandRes command = new BlueprintUpdateDocumentationFieldsCommandRes();
+        command.setUuid(blueprintUuid);
+        command.setDisplayName(displayName);
+        command.setDescription(displayName + "-description");
+        return command;
+    }
+
+    private static BlueprintUpdateDocumentationFieldsCommandRes.BlueprintRepo updateRepo(String descriptorTemplatePath) {
+        BlueprintUpdateDocumentationFieldsCommandRes.BlueprintRepo repo =
+                new BlueprintUpdateDocumentationFieldsCommandRes.BlueprintRepo();
+        repo.setExternalIdentifier("ext-id-linked");
+        repo.setName("repo-name-linked");
+        repo.setDescription("repo-desc-linked");
+        repo.setManifestRootPath("/manifest");
+        repo.setDescriptorTemplatePath(descriptorTemplatePath);
+        repo.setReadmePath("/readme");
+        repo.setRemoteUrlHttp("https://github.com/org/linked-repo.git");
+        repo.setRemoteUrlSsh("git@github.com:org/linked-repo.git");
+        repo.setDefaultBranch("main");
+        repo.setProviderType(BlueprintRepoProviderTypeRes.GITHUB);
+        repo.setProviderBaseUrl("https://github.com");
+        repo.setOwnerId("org");
+        repo.setOwnerType(BlueprintRepoOwnerTypeRes.ORGANIZATION);
+        return repo;
+    }
+
+    private ResponseEntity<RegisterBlueprintResponseRes> register(BlueprintRes blueprint) {
+        RegisterBlueprintCommandRes command = new RegisterBlueprintCommandRes();
+        command.setBlueprint(blueprint);
+        return rest.postForEntity(
+                apiUrl(RoutesV2.BLUEPRINT_REGISTER),
+                new HttpEntity<>(command, jsonHeaders()),
+                RegisterBlueprintResponseRes.class
+        );
+    }
+
+    private ResponseEntity<UpdateBlueprintDocumentationFieldsResponseRes> update(BlueprintUpdateDocumentationFieldsCommandRes command) {
+        return rest.postForEntity(
+                apiUrl(RoutesV2.BLUEPRINTS, "/update-documentation-fields"),
+                new HttpEntity<>(command, jsonHeaders()),
+                UpdateBlueprintDocumentationFieldsResponseRes.class
+        );
+    }
+
+    private BlueprintRes getBlueprint(String blueprintUuid) {
+        ResponseEntity<BlueprintRes> response = rest.getForEntity(
+                apiUrl(RoutesV2.BLUEPRINTS, "/" + blueprintUuid),
+                BlueprintRes.class
+        );
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        return response.getBody();
+    }
+
+    private static HttpHeaders jsonHeaders() {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        return headers;
+    }
+
     private static BlueprintRes validBlueprintWithRepo(String namePrefix) {
         BlueprintRes blueprint = new BlueprintRes();
         blueprint.setName(namePrefix + "-bp");

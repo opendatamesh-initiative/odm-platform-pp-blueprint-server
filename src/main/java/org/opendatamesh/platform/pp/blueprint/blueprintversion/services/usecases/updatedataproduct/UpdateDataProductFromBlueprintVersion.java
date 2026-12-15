@@ -6,6 +6,7 @@ import org.opendatamesh.platform.git.model.Repository;
 import org.opendatamesh.platform.pp.blueprint.blueprint.entities.BlueprintType;
 import org.opendatamesh.platform.pp.blueprint.blueprint.entities.BlueprintRepo;
 import org.opendatamesh.platform.pp.blueprint.blueprintversion.entities.BlueprintVersion;
+import org.opendatamesh.platform.pp.blueprint.blueprintversion.entities.ManifestSpec;
 import org.opendatamesh.platform.pp.blueprint.blueprintversion.services.usecases.BlueprintGitNamingConventions;
 import org.opendatamesh.platform.pp.blueprint.blueprintversion.services.usecases.instantiate.SourceRepositoryDto;
 import org.opendatamesh.platform.pp.blueprint.exceptions.BadRequestException;
@@ -59,6 +60,8 @@ class UpdateDataProductFromBlueprintVersion implements UseCase {
                     "Current and next blueprint versions must belong to the same blueprint");
         }
 
+        validateNotDocumentationOnly(currentVersion);
+        validateNotDocumentationOnly(nextVersion);
         validateParentIsUpdatableBlueprint(nextVersion);
 
         collectAndThrowIfAnyIssues(manifestPort.collectValidationIssues(currentVersion, nextVersion, command.parameters(), command.targetRepositories()));
@@ -329,6 +332,14 @@ class UpdateDataProductFromBlueprintVersion implements UseCase {
         return modulesByAlias;
     }
 
+    private void validateNotDocumentationOnly(BlueprintVersion version) {
+        if (ManifestSpec.isDocumentationOnly(version)) {
+            throw new BadRequestException(
+                    "Blueprint version %s of %s is documentation only and cannot be used to update a data product"
+                            .formatted(version.getVersionNumber(), version.getBlueprint().getName()));
+        }
+    }
+
     private void validateParentIsUpdatableBlueprint(BlueprintVersion nextVersion) {
         BlueprintType blueprintType = nextVersion.getBlueprint().getBlueprintType();
         if (blueprintType == BlueprintType.MODULE) {
@@ -337,7 +348,11 @@ class UpdateDataProductFromBlueprintVersion implements UseCase {
                             + "Hint: It can only be used when composed by a Blueprint.");
         }
         BlueprintRepo parentRepo = nextVersion.getBlueprint().getBlueprintRepo();
-        if (parentRepo == null || !StringUtils.hasText(parentRepo.getDescriptorTemplatePath())) {
+        if (parentRepo == null) {
+            throw new BadRequestException(
+                    "Blueprint does not have an associated repository; it cannot be used to update a data product");
+        }
+        if (!StringUtils.hasText(parentRepo.getDescriptorTemplatePath())) {
             throw new BadRequestException("Descriptor template path is required for a Blueprint");
         }
     }
@@ -351,6 +366,14 @@ class UpdateDataProductFromBlueprintVersion implements UseCase {
             String alias = composition.moduleAlias();
             BlueprintVersion moduleBlueprintVersion = modulesByAlias.get(alias);
             if (moduleBlueprintVersion == null) {
+                continue;
+            }
+            if (ManifestSpec.isDocumentationOnly(moduleBlueprintVersion)) {
+                validationIssues.add(new UpdateValidationIssue(
+                        composition.fieldPath(),
+                        "Composition entry '%s' (%s@%s) references a documentation-only version, which cannot be composed"
+                                .formatted(alias, composition.blueprintName(), composition.blueprintVersion()),
+                        "Only module versions published from a Git repository may be composed."));
                 continue;
             }
             if (!isBlueprintModule(moduleBlueprintVersion)) {

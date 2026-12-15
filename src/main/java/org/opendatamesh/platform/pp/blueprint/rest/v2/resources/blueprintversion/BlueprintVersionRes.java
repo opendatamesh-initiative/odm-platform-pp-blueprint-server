@@ -26,7 +26,8 @@ public class BlueprintVersionRes extends VersionedRes {
     @Schema(description = "The tag of the blueprint version")
     private String tag;
 
-    @Schema(description = "The manifest specification")
+    @Schema(description = "The manifest specification; odm-blueprint-documentation for documentation-only versions "
+            + "(published for a blueprint without a repository)")
     private String spec;
 
     @Schema(description = "The manifest specification version")

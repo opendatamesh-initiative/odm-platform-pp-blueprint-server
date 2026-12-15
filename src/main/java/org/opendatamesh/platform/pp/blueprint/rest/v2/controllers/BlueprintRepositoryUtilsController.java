@@ -40,7 +40,7 @@ public class BlueprintRepositoryUtilsController {
     )
     @ApiResponses(value = {
             @ApiResponse(responseCode = "200", description = "Files were written, committed, and pushed successfully"),
-            @ApiResponse(responseCode = "400", description = "Invalid request body, repository not reachable, or Git operation failed",
+            @ApiResponse(responseCode = "400", description = "Invalid request body, blueprint without an associated repository (documentation only), repository not reachable, or Git operation failed",
                     content = @Content(schema = @Schema(implementation = ErrorRes.class))),
             @ApiResponse(responseCode = "404", description = "Blueprint not found",
                     content = @Content(schema = @Schema(implementation = ErrorRes.class))),
@@ -71,7 +71,7 @@ public class BlueprintRepositoryUtilsController {
     @ApiResponses(value = {
             @ApiResponse(responseCode = "200", description = "Files were read successfully",
                     content = @Content(schema = @Schema(implementation = RepositoryContentReadRes.class))),
-            @ApiResponse(responseCode = "400", description = "Invalid pointer, path, or Git read failure",
+            @ApiResponse(responseCode = "400", description = "Invalid pointer or path, blueprint without an associated repository (documentation only), or Git read failure",
                     content = @Content(schema = @Schema(implementation = ErrorRes.class))),
             @ApiResponse(responseCode = "404", description = "Blueprint not found, or requested file not present at the pointer",
                     content = @Content(schema = @Schema(implementation = ErrorRes.class))),

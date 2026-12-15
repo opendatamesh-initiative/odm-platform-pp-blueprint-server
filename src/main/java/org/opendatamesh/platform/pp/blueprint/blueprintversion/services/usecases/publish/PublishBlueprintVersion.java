@@ -1,10 +1,12 @@
 package org.opendatamesh.platform.pp.blueprint.blueprintversion.services.usecases.publish;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import org.opendatamesh.platform.pp.blueprint.blueprint.entities.Blueprint;
 import org.opendatamesh.platform.pp.blueprint.blueprint.entities.BlueprintType;
 import org.opendatamesh.platform.pp.blueprint.blueprintversion.entities.BlueprintVersion;
 import org.opendatamesh.platform.pp.blueprint.blueprintversion.entities.BlueprintVersionShort;
+import org.opendatamesh.platform.pp.blueprint.blueprintversion.entities.ManifestSpec;
 import org.opendatamesh.platform.pp.blueprint.exceptions.BadRequestException;
 import org.opendatamesh.platform.pp.blueprint.exceptions.ResourceConflictException;
 import org.opendatamesh.platform.pp.blueprint.utils.usecases.TransactionalOutboundPort;
@@ -50,21 +52,12 @@ class PublishBlueprintVersion implements UseCase {
 
             Blueprint blueprint = blueprintPersistenceOutboundPort.findByUuidOrName(blueprintVersion.getBlueprintUuid(), blueprintVersion.getBlueprint().getName());
             blueprintVersion.setBlueprint(blueprint);
-            validateExistingReadme(blueprint, blueprintVersion);
 
-            JsonNode filled = manifestOutboundPort.autofillManifest(blueprintVersion.getSpec(), blueprintVersion.getSpecVersion(), blueprintVersion.getContent(), blueprint.getName());
-            blueprintVersion.setContent(filled);
-            manifestOutboundPort.validateManifest(blueprintVersion.getSpec(), blueprintVersion.getSpecVersion(), blueprintVersion.getContent());
-            validateModulePublishTopology(blueprint, blueprintVersion);
-            validateCompositionModules(blueprintVersion);
-
-            String versionNumber = manifestOutboundPort.extractVersionNumber(blueprintVersion.getContent());
-            String specNumber = manifestOutboundPort.extractSpecNumber(blueprintVersion.getContent());
-            String specVersion = manifestOutboundPort.extractSpecVersion(blueprintVersion.getContent());
-
-            blueprintVersion.setVersionNumber(versionNumber);
-            blueprintVersion.setSpec(specNumber);
-            blueprintVersion.setSpecVersion(specVersion);
+            if (blueprint.getBlueprintRepo() == null) {
+                prepareDocumentationOnlyVersion(blueprintVersion);
+            } else {
+                prepareManifestVersion(blueprint, blueprintVersion);
+            }
 
             Optional<BlueprintVersionShort> existentBlueprintVersion = blueprintVersionPersistencePort.findByBlueprintUuidAndVersionNumber(blueprintVersion.getBlueprintUuid(), blueprintVersion.getVersionNumber());
             if (existentBlueprintVersion.isPresent()) {
@@ -73,6 +66,63 @@ class PublishBlueprintVersion implements UseCase {
             BlueprintVersion created = blueprintVersionPersistencePort.createBlueprintVersion(blueprintVersion);
             presenter.presentPublished(created);
         });
+    }
+
+    private void prepareManifestVersion(Blueprint blueprint, BlueprintVersion blueprintVersion) {
+        if (isEmptyContent(blueprintVersion.getContent())) {
+            throw new BadRequestException("This blueprint has a Git repository: versions are published from its manifest");
+        }
+        validateExistingReadme(blueprint, blueprintVersion);
+
+        JsonNode filled = manifestOutboundPort.autofillManifest(blueprintVersion.getSpec(), blueprintVersion.getSpecVersion(), blueprintVersion.getContent(), blueprint.getName());
+        blueprintVersion.setContent(filled);
+        manifestOutboundPort.validateManifest(blueprintVersion.getSpec(), blueprintVersion.getSpecVersion(), blueprintVersion.getContent());
+        validateModulePublishTopology(blueprint, blueprintVersion);
+        validateCompositionModules(blueprintVersion);
+
+        String versionNumber = manifestOutboundPort.extractVersionNumber(blueprintVersion.getContent());
+        String specNumber = manifestOutboundPort.extractSpecNumber(blueprintVersion.getContent());
+        String specVersion = manifestOutboundPort.extractSpecVersion(blueprintVersion.getContent());
+
+        blueprintVersion.setVersionNumber(versionNumber);
+        blueprintVersion.setSpec(specNumber);
+        blueprintVersion.setSpecVersion(specVersion);
+    }
+
+    /**
+     * A blueprint without a repository gets documentation-only versions: no manifest, only the README.
+     * The server decides the kind and sets spec, specVersion, tag and content; the client only sends the
+     * documentation fields and the version number.
+     */
+    private void prepareDocumentationOnlyVersion(BlueprintVersion blueprintVersion) {
+        if (!StringUtils.hasText(blueprintVersion.getReadme())) {
+            throw new BadRequestException(
+                    "Readme is required to publish a version of a documentation-only blueprint (without a repository)");
+        }
+        if (!StringUtils.hasText(blueprintVersion.getVersionNumber())) {
+            throw new BadRequestException(
+                    "Version number is required to publish a version of a documentation-only blueprint (without a repository)");
+        }
+        String versionNumber = blueprintVersion.getVersionNumber().trim();
+        if (!ManifestSpec.SEMVER.matcher(versionNumber).matches()) {
+            throw new BadRequestException(
+                    "Version number '%s' is not a valid semantic version. Hint: use MAJOR.MINOR.PATCH, e.g. 1.0.0"
+                            .formatted(versionNumber));
+        }
+        if (!isEmptyContent(blueprintVersion.getContent())) {
+            throw new BadRequestException(
+                    "Content is not supported for versions of a documentation-only blueprint (without a repository). "
+                            + "Hint: omit content or send an empty object.");
+        }
+        blueprintVersion.setVersionNumber(versionNumber);
+        blueprintVersion.setSpec(ManifestSpec.ODM_BLUEPRINT_DOCUMENTATION.getSpec());
+        blueprintVersion.setSpecVersion(ManifestSpec.ODM_BLUEPRINT_DOCUMENTATION_SPEC_VERSION);
+        blueprintVersion.setTag(null);
+        blueprintVersion.setContent(JsonNodeFactory.instance.objectNode());
+    }
+
+    private boolean isEmptyContent(JsonNode content) {
+        return content == null || content.isNull() || (content.isObject() && content.isEmpty());
     }
 
     private void validateExistingReadme(Blueprint blueprint, BlueprintVersion blueprintVersion) {
@@ -107,6 +157,18 @@ class PublishBlueprintVersion implements UseCase {
         List<String> issues = new ArrayList<>();
         for (PublishCompositionIdentity composition : manifestOutboundPort.listCompositionIdentities(parentVersion.getContent())) {
             BlueprintVersion moduleVersion = blueprintVersionPersistencePort.findModuleBlueprintVersion(composition.blueprintName(), composition.blueprintVersion());
+            if (ManifestSpec.isDocumentationOnly(moduleVersion)) {
+                issues.add(formatModuleIssue(
+                        composition,
+                        "Composition entry '%s' (%s@%s) references a documentation-only version, which cannot be composed"
+                                .formatted(
+                                        composition.moduleAlias(),
+                                        composition.blueprintName(),
+                                        composition.blueprintVersion()),
+                        "Only module versions published from a Git repository may be composed; "
+                                + "reference a version published from the module repository."));
+                continue;
+            }
             if (!isBlueprintModule(moduleVersion)) {
                 issues.add(formatModuleIssue(
                         composition,

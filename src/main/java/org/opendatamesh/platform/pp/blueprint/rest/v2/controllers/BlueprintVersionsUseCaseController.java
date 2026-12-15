@@ -35,12 +35,16 @@ public class BlueprintVersionsUseCaseController {
     @Autowired
     private BlueprintVersionUseCasesService blueprintVersionUseCasesService;
 
-    @Operation(summary = "Publish a blueprint version", description = "Creates a new blueprint version using semantic validation.")
+    @Operation(summary = "Publish a blueprint version", description = "Creates a new blueprint version using semantic validation. "
+            + "The blueprint decides the kind of version: for a blueprint with a repository the manifest content is validated and "
+            + "spec, specVersion and versionNumber are read from it; for a blueprint without a repository a documentation-only "
+            + "version is created: readme and versionNumber (semver) are required, content must be omitted or empty, and the server "
+            + "sets spec odm-blueprint-documentation, specVersion 1.0.0, tag null and an empty content.")
     @ApiResponses(value = {
             @ApiResponse(responseCode = "201", description = "Blueprint published successfully",
                     content = @Content(schema = @Schema(implementation = PublishBlueprintVersionResponseRes.class))),
-            @ApiResponse(responseCode = "400", description = "Invalid request (including semantic validation failure)"),
-            @ApiResponse(responseCode = "409", description = "Conflict (e.g. duplicate blueprint version name)"),
+            @ApiResponse(responseCode = "400", description = "Invalid request (including semantic validation failure; for a documentation-only blueprint: missing readme, missing or invalid versionNumber, or non-empty content)"),
+            @ApiResponse(responseCode = "409", description = "Conflict (e.g. duplicate blueprint version name or version number)"),
             @ApiResponse(responseCode = "500", description = "Internal server error")
     })
     @PostMapping("/publish")

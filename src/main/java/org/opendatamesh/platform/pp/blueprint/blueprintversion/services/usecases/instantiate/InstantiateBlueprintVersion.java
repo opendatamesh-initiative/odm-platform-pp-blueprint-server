@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import org.opendatamesh.platform.pp.blueprint.blueprint.entities.BlueprintType;
 import org.opendatamesh.platform.pp.blueprint.blueprint.entities.BlueprintRepo;
 import org.opendatamesh.platform.pp.blueprint.blueprintversion.entities.BlueprintVersion;
+import org.opendatamesh.platform.pp.blueprint.blueprintversion.entities.ManifestSpec;
 import org.opendatamesh.platform.pp.blueprint.blueprintversion.services.usecases.BlueprintGitNamingConventions;
 import org.opendatamesh.platform.pp.blueprint.exceptions.BadRequestException;
 import org.opendatamesh.platform.pp.blueprint.exceptions.InternalException;
@@ -303,6 +304,11 @@ class InstantiateBlueprintVersion implements UseCase {
     }
 
     private void validateParentIsInstantiableBlueprint(BlueprintVersion parentBlueprintVersion) {
+        if (ManifestSpec.isDocumentationOnly(parentBlueprintVersion)) {
+            throw new BadRequestException(
+                    "Blueprint version %s of %s is documentation only and cannot be instantiated"
+                            .formatted(parentBlueprintVersion.getVersionNumber(), parentBlueprintVersion.getBlueprint().getName()));
+        }
         BlueprintType blueprintType = parentBlueprintVersion.getBlueprint().getBlueprintType();
         if (blueprintType == BlueprintType.MODULE) {
             throw new BadRequestException(
@@ -310,7 +316,11 @@ class InstantiateBlueprintVersion implements UseCase {
                             + "Hint: It can only be used when composed by a Blueprint.");
         }
         BlueprintRepo parentRepo = parentBlueprintVersion.getBlueprint().getBlueprintRepo();
-        if (parentRepo == null || !StringUtils.hasText(parentRepo.getDescriptorTemplatePath())) {
+        if (parentRepo == null) {
+            throw new BadRequestException(
+                    "Blueprint does not have an associated repository; it cannot be used to instantiate a data product");
+        }
+        if (!StringUtils.hasText(parentRepo.getDescriptorTemplatePath())) {
             throw new BadRequestException("Descriptor template path is required for a Blueprint");
         }
     }
@@ -322,6 +332,14 @@ class InstantiateBlueprintVersion implements UseCase {
             String alias = composition.moduleAlias();
             BlueprintVersion moduleBlueprintVersion = modulesByAlias.get(alias);
             if (moduleBlueprintVersion == null) {
+                continue;
+            }
+            if (ManifestSpec.isDocumentationOnly(moduleBlueprintVersion)) {
+                validationIssues.add(new InstantiationValidationIssue(
+                        composition.fieldPath(),
+                        "Composition entry '%s' (%s@%s) references a documentation-only version, which cannot be composed"
+                                .formatted(alias, composition.blueprintName(), composition.blueprintVersion()),
+                        "Only module versions published from a Git repository may be composed."));
                 continue;
             }
             if (!isBlueprintModule(moduleBlueprintVersion)) {

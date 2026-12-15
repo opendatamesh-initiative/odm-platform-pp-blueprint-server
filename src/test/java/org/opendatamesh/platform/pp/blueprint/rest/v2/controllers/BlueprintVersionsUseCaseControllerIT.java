@@ -13,6 +13,7 @@ import org.opendatamesh.platform.pp.blueprint.rest.v2.resources.blueprint.Bluepr
 import org.opendatamesh.platform.pp.blueprint.rest.v2.resources.blueprint.BlueprintRepoProviderTypeRes;
 import org.opendatamesh.platform.pp.blueprint.rest.v2.resources.blueprint.BlueprintTypeRes;
 import org.opendatamesh.platform.pp.blueprint.rest.v2.resources.blueprint.BlueprintRes;
+import org.opendatamesh.platform.pp.blueprint.rest.v2.resources.blueprint.usecases.updatedocumentationfields.BlueprintUpdateDocumentationFieldsCommandRes;
 import org.opendatamesh.platform.pp.blueprint.rest.v2.resources.blueprintversion.BlueprintVersionRes;
 import org.opendatamesh.platform.pp.blueprint.rest.v2.resources.blueprintversion.usecases.publish.PublishBlueprintVersionCommandRes;
 import org.opendatamesh.platform.pp.blueprint.rest.v2.resources.blueprintversion.usecases.publish.PublishBlueprintVersionResponseRes;
@@ -1523,6 +1524,342 @@ ResponseEntity<BlueprintRes> blueprintResponse = rest.postForEntity(
         } finally {
             rest.delete(apiUrl(RoutesV2.BLUEPRINTS, "/" + blueprintUuid));
         }
+    }
+
+    /**
+     * BDMD-5491 — Publish a documentation-only version
+     * Given a blueprint without a linked repository
+     * When the client publishes a version with name, description, readme and versionNumber,
+     *   also sending a spec, specVersion, tag and empty content
+     * Then the response status is 201
+     * And the server sets spec odm-blueprint-documentation, specVersion 1.0.0, tag null and an empty content
+     * And the versions list returns the spec of the version
+     */
+    @Test
+    public void whenPublishDocumentationOnlyVersionThenReturn201AndServerSetsSpecTagAndContent() {
+        String prefix = "pubDocOnly-" + java.util.UUID.randomUUID().toString().substring(0, 8);
+        String blueprintUuid = createBlueprint(prefix, BlueprintTypeRes.BLUEPRINT, null);
+        try {
+            PublishBlueprintVersionCommandRes cmd = documentationOnlyPublishCommand(blueprintUuid, prefix + "-version", "1.0.0");
+            cmd.getBlueprintVersion().setSpec("odm-blueprint-manifest");
+            cmd.getBlueprintVersion().setSpecVersion("9.9.9");
+            cmd.getBlueprintVersion().setTag("v1.0.0");
+            cmd.getBlueprintVersion().setContent(OBJECT_MAPPER.createObjectNode());
+
+            ResponseEntity<PublishBlueprintVersionResponseRes> response = rest.postForEntity(
+                    apiUrl(RoutesV2.BLUEPRINT_VERSIONS_PUBLISH),
+                    new HttpEntity<>(cmd),
+                    PublishBlueprintVersionResponseRes.class
+            );
+
+            assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+            BlueprintVersionRes created = response.getBody().getBlueprintVersion();
+            assertThat(created.getVersionNumber()).isEqualTo("1.0.0");
+            assertThat(created.getSpec()).isEqualTo("odm-blueprint-documentation");
+            assertThat(created.getSpecVersion()).isEqualTo("1.0.0");
+            assertThat(created.getTag()).isNull();
+            assertThat(created.getReadme()).isEqualTo("# Documentation\n\nHow to use it.");
+            assertThat(created.getCreatedBy()).isEqualTo("it-created-by");
+
+            ResponseEntity<BlueprintVersionRes> getResponse = rest.getForEntity(
+                    apiUrl(RoutesV2.BLUEPRINT_VERSIONS, "/" + created.getUuid()),
+                    BlueprintVersionRes.class
+            );
+            assertThat(getResponse.getStatusCode()).isEqualTo(HttpStatus.OK);
+            assertThat(getResponse.getBody().getSpec()).isEqualTo("odm-blueprint-documentation");
+            assertThat(getResponse.getBody().getTag()).isNull();
+            assertThat(getResponse.getBody().getContent().isObject()).isTrue();
+            assertThat(getResponse.getBody().getContent().isEmpty()).isTrue();
+
+            JsonNode listed = listVersions(blueprintUuid);
+            assertThat(listed).hasSize(1);
+            assertThat(listed.get(0).path("versionNumber").asText()).isEqualTo("1.0.0");
+            assertThat(listed.get(0).path("spec").asText()).isEqualTo("odm-blueprint-documentation");
+            assertThat(listed.get(0).path("specVersion").asText()).isEqualTo("1.0.0");
+        } finally {
+            rest.delete(apiUrl(RoutesV2.BLUEPRINTS, "/" + blueprintUuid));
+        }
+    }
+
+    /**
+     * BDMD-5491 — Publish a documentation-only version without content
+     * Given a blueprint without a linked repository
+     * When the client publishes a version without content, spec, specVersion and tag
+     * Then the response status is 201 and the stored content is an empty object
+     */
+    @Test
+    public void whenPublishDocumentationOnlyVersionWithoutContentThenReturn201() {
+        String prefix = "pubDocOnlyNoContent-" + java.util.UUID.randomUUID().toString().substring(0, 8);
+        String blueprintUuid = createBlueprint(prefix, BlueprintTypeRes.BLUEPRINT, null);
+        try {
+            ResponseEntity<PublishBlueprintVersionResponseRes> response = rest.postForEntity(
+                    apiUrl(RoutesV2.BLUEPRINT_VERSIONS_PUBLISH),
+                    new HttpEntity<>(documentationOnlyPublishCommand(blueprintUuid, prefix + "-version", "2.1.0-rc.1")),
+                    PublishBlueprintVersionResponseRes.class
+            );
+
+            assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+            BlueprintVersionRes created = response.getBody().getBlueprintVersion();
+            assertThat(created.getVersionNumber()).isEqualTo("2.1.0-rc.1");
+            assertThat(created.getSpec()).isEqualTo("odm-blueprint-documentation");
+            assertThat(created.getContent().isObject()).isTrue();
+            assertThat(created.getContent().isEmpty()).isTrue();
+        } finally {
+            rest.delete(apiUrl(RoutesV2.BLUEPRINTS, "/" + blueprintUuid));
+        }
+    }
+
+    /**
+     * BDMD-5491 — Documentation-only publish validation
+     * Given a blueprint without a linked repository
+     * When the client publishes a version without readme, without versionNumber, with a non-semver versionNumber,
+     *   or with a non-empty content
+     * Then the response status is 400 with a clear message and no version is persisted
+     */
+    @Test
+    public void whenPublishInvalidDocumentationOnlyVersionThenReturn400() {
+        String prefix = "pubDocOnlyInvalid-" + java.util.UUID.randomUUID().toString().substring(0, 8);
+        String blueprintUuid = createBlueprint(prefix, BlueprintTypeRes.BLUEPRINT, null);
+        try {
+            PublishBlueprintVersionCommandRes missingReadme = documentationOnlyPublishCommand(blueprintUuid, prefix + "-v", "1.0.0");
+            missingReadme.getBlueprintVersion().setReadme("  ");
+            assertPublishReturns400(missingReadme, "Readme is required");
+
+            PublishBlueprintVersionCommandRes missingVersion = documentationOnlyPublishCommand(blueprintUuid, prefix + "-v", null);
+            assertPublishReturns400(missingVersion, "Version number is required");
+
+            PublishBlueprintVersionCommandRes invalidVersion = documentationOnlyPublishCommand(blueprintUuid, prefix + "-v", "1.0");
+            assertPublishReturns400(invalidVersion, "is not a valid semantic version");
+
+            PublishBlueprintVersionCommandRes withContent = documentationOnlyPublishCommand(blueprintUuid, prefix + "-v", "1.0.0");
+            withContent.getBlueprintVersion().setContent(OBJECT_MAPPER.createObjectNode().put("parameters", "x"));
+            assertPublishReturns400(withContent, "Content is not supported");
+
+            assertThat(listVersions(blueprintUuid)).isEmpty();
+        } finally {
+            rest.delete(apiUrl(RoutesV2.BLUEPRINTS, "/" + blueprintUuid));
+        }
+    }
+
+    /**
+     * BDMD-5491 — Duplicate documentation-only version number
+     * Given a documentation-only blueprint with version 1.0.0
+     * When the client publishes 1.0.0 again
+     * Then the response status is 409
+     */
+    @Test
+    public void whenPublishDuplicateDocumentationOnlyVersionThenReturn409() {
+        String prefix = "pubDocOnlyDup-" + java.util.UUID.randomUUID().toString().substring(0, 8);
+        String blueprintUuid = createBlueprint(prefix, BlueprintTypeRes.BLUEPRINT, null);
+        try {
+            ResponseEntity<PublishBlueprintVersionResponseRes> first = rest.postForEntity(
+                    apiUrl(RoutesV2.BLUEPRINT_VERSIONS_PUBLISH),
+                    new HttpEntity<>(documentationOnlyPublishCommand(blueprintUuid, prefix + "-v1", "1.0.0")),
+                    PublishBlueprintVersionResponseRes.class);
+            assertThat(first.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+
+            ResponseEntity<String> second = rest.postForEntity(
+                    apiUrl(RoutesV2.BLUEPRINT_VERSIONS_PUBLISH),
+                    new HttpEntity<>(documentationOnlyPublishCommand(blueprintUuid, prefix + "-v2", "1.0.0")),
+                    String.class);
+            assertThat(second.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+            assertThat(listVersions(blueprintUuid)).hasSize(1);
+        } finally {
+            rest.delete(apiUrl(RoutesV2.BLUEPRINTS, "/" + blueprintUuid));
+        }
+    }
+
+    /**
+     * BDMD-5491 — Git publish unchanged
+     * Given a blueprint with a repository
+     * When the client publishes a manifest whose version is 1.0.0 and also sends versionNumber 9.9.9
+     * Then the version number and spec come from the manifest, and the list returns the manifest spec
+     */
+    @Test
+    public void whenPublishGitVersionWithVersionNumberThenVersionNumberIsReadFromManifest() throws IOException {
+        String prefix = "pubGitIgnoreVn-" + java.util.UUID.randomUUID().toString().substring(0, 8);
+        String blueprintUuid = createBlueprint(prefix, BlueprintTypeRes.BLUEPRINT, buildParentRepo());
+        try {
+            BlueprintRes blueprint = new BlueprintRes();
+            blueprint.setUuid(blueprintUuid);
+            PublishBlueprintVersionCommandRes cmd = publishCommand(
+                    blueprint, prefix + "-version", prefix + "-manifest", "1.0.0", "odm-blueprint-manifest", "1.0.0");
+            cmd.getBlueprintVersion().setVersionNumber("9.9.9");
+
+            ResponseEntity<PublishBlueprintVersionResponseRes> response = rest.postForEntity(
+                    apiUrl(RoutesV2.BLUEPRINT_VERSIONS_PUBLISH),
+                    new HttpEntity<>(cmd),
+                    PublishBlueprintVersionResponseRes.class);
+
+            assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+            BlueprintVersionRes created = response.getBody().getBlueprintVersion();
+            String manifestVersion = ManifestYamlTestSupport.readYamlTreeFromClasspath(MONOREPO_MANIFEST_RESOURCE)
+                    .path("version").asText();
+            assertThat(created.getVersionNumber()).isEqualTo(manifestVersion);
+            assertThat(created.getSpec()).isEqualTo("odm-blueprint-manifest");
+            assertThat(created.getTag()).isEqualTo("v1.0.0");
+
+            JsonNode listed = listVersions(blueprintUuid);
+            assertThat(listed).hasSize(1);
+            assertThat(listed.get(0).path("spec").asText()).isEqualTo("odm-blueprint-manifest");
+        } finally {
+            rest.delete(apiUrl(RoutesV2.BLUEPRINTS, "/" + blueprintUuid));
+        }
+    }
+
+    /**
+     * BDMD-5491 — Repository linked later
+     * Given a documentation-only blueprint with documentation-only version 1.0.0
+     * When a repository is linked to the blueprint
+     * Then version 1.0.0 stays documentation only
+     * And a documentation-only publish (null or empty content) is rejected with a message naming the Git repository
+     * And a version published from the manifest is accepted
+     */
+    @Test
+    public void whenRepositoryLinkedLaterThenDocumentationOnlyVersionKeptAndGitVersionPublished() throws IOException {
+        String prefix = "pubDocOnlyLinked-" + java.util.UUID.randomUUID().toString().substring(0, 8);
+        String blueprintUuid = createBlueprint(prefix, BlueprintTypeRes.BLUEPRINT, null);
+        try {
+            ResponseEntity<PublishBlueprintVersionResponseRes> docOnly = rest.postForEntity(
+                    apiUrl(RoutesV2.BLUEPRINT_VERSIONS_PUBLISH),
+                    new HttpEntity<>(documentationOnlyPublishCommand(blueprintUuid, prefix + "-doc", "0.1.0")),
+                    PublishBlueprintVersionResponseRes.class);
+            assertThat(docOnly.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+
+            linkRepository(blueprintUuid, prefix);
+
+            ResponseEntity<String> docOnlyAfterLink = rest.postForEntity(
+                    apiUrl(RoutesV2.BLUEPRINT_VERSIONS_PUBLISH),
+                    new HttpEntity<>(documentationOnlyPublishCommand(blueprintUuid, prefix + "-doc2", "0.2.0")),
+                    String.class);
+            assertThat(docOnlyAfterLink.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+            assertThat(docOnlyAfterLink.getBody())
+                    .contains("This blueprint has a Git repository: versions are published from its manifest");
+
+            PublishBlueprintVersionCommandRes emptyContent =
+                    documentationOnlyPublishCommand(blueprintUuid, prefix + "-doc3", "0.3.0");
+            emptyContent.getBlueprintVersion().setContent(OBJECT_MAPPER.createObjectNode());
+            assertPublishReturns400(emptyContent,
+                    "This blueprint has a Git repository: versions are published from its manifest");
+
+            BlueprintRes blueprint = new BlueprintRes();
+            blueprint.setUuid(blueprintUuid);
+            ResponseEntity<PublishBlueprintVersionResponseRes> git = rest.postForEntity(
+                    apiUrl(RoutesV2.BLUEPRINT_VERSIONS_PUBLISH),
+                    new HttpEntity<>(publishCommand(blueprint, prefix + "-git", prefix + "-manifest", "1.0.0",
+                            "odm-blueprint-manifest", "1.0.0")),
+                    PublishBlueprintVersionResponseRes.class);
+            assertThat(git.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+            assertThat(git.getBody().getBlueprintVersion().getSpec()).isEqualTo("odm-blueprint-manifest");
+
+            ResponseEntity<BlueprintVersionRes> storedDocOnly = rest.getForEntity(
+                    apiUrl(RoutesV2.BLUEPRINT_VERSIONS, "/" + docOnly.getBody().getBlueprintVersion().getUuid()),
+                    BlueprintVersionRes.class);
+            assertThat(storedDocOnly.getBody().getSpec()).isEqualTo("odm-blueprint-documentation");
+            assertThat(storedDocOnly.getBody().getVersionNumber()).isEqualTo("0.1.0");
+            assertThat(listVersions(blueprintUuid)).hasSize(2);
+        } finally {
+            rest.delete(apiUrl(RoutesV2.BLUEPRINTS, "/" + blueprintUuid));
+        }
+    }
+
+    /*
+     * BDMD-5491 — A documentation-only module version cannot be composed
+     * Given a module without a repository and a documentation-only version
+     * When a parent composing that version is published
+     * Then 400 states that the entry references a documentation-only version (not "not a monorepo")
+     */
+    @Test
+    public void whenPublishParentComposingDocumentationOnlyModuleVersionThenReturn400() throws IOException {
+        String modulePrefix = "docOnlyModule-" + java.util.UUID.randomUUID().toString().substring(0, 8);
+        String moduleUuid = createBlueprint(modulePrefix, BlueprintTypeRes.MODULE, null);
+        StoredModule docOnlyModule = new StoredModule(moduleUuid, modulePrefix + "-bp", "1.0.0");
+        StoredModule servingModule = createStoredModule(
+                "valid-serving-module",
+                "1.4.0",
+                ManifestYamlTestSupport.readYamlTreeFromClasspath(MONOREPO_MANIFEST_RESOURCE));
+        try {
+            ResponseEntity<PublishBlueprintVersionResponseRes> moduleVersion = rest.postForEntity(
+                    apiUrl(RoutesV2.BLUEPRINT_VERSIONS_PUBLISH),
+                    new HttpEntity<>(documentationOnlyPublishCommand(moduleUuid, modulePrefix + "-v", "1.0.0")),
+                    PublishBlueprintVersionResponseRes.class);
+            assertThat(moduleVersion.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+
+            ObjectNode parentManifest = (ObjectNode) ManifestYamlTestSupport.readYamlTreeFromClasspath(
+                    "/manifest/example-2.2-monorepo-composition.yaml");
+            rewriteCompositionRef(parentManifest, "storage", docOnlyModule);
+            rewriteCompositionRef(parentManifest, "serving", servingModule);
+
+            assertPublishParentWithModuleReturns400(parentManifest, docOnlyModule, "references a documentation-only version");
+        } finally {
+            deleteStoredModule(docOnlyModule);
+            deleteStoredModule(servingModule);
+        }
+    }
+
+    private PublishBlueprintVersionCommandRes documentationOnlyPublishCommand(
+            String blueprintUuid,
+            String versionName,
+            String versionNumber
+    ) {
+        PublishBlueprintVersionCommandRes cmd = new PublishBlueprintVersionCommandRes();
+        PublishBlueprintVersionCommandRes.BlueprintVersion bv = new PublishBlueprintVersionCommandRes.BlueprintVersion();
+        bv.setName(versionName);
+        bv.setDescription("release notes");
+        bv.setReadme("# Documentation\n\nHow to use it.");
+        bv.setVersionNumber(versionNumber);
+        PublishBlueprintVersionCommandRes.BlueprintVersion.Blueprint bp =
+                new PublishBlueprintVersionCommandRes.BlueprintVersion.Blueprint();
+        bp.setUuid(blueprintUuid);
+        bv.setBlueprint(bp);
+        bv.setCreatedBy("it-created-by");
+        cmd.setBlueprintVersion(bv);
+        return cmd;
+    }
+
+    private void assertPublishReturns400(PublishBlueprintVersionCommandRes cmd, String expectedMessageFragment) {
+        ResponseEntity<String> response = rest.postForEntity(
+                apiUrl(RoutesV2.BLUEPRINT_VERSIONS_PUBLISH),
+                new HttpEntity<>(cmd),
+                String.class);
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(response.getBody()).contains(expectedMessageFragment);
+    }
+
+    private JsonNode listVersions(String blueprintUuid) {
+        ResponseEntity<JsonNode> response = rest.getForEntity(
+                apiUrl(RoutesV2.BLUEPRINT_VERSIONS) + "?blueprintUuid=" + blueprintUuid,
+                JsonNode.class);
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        return response.getBody().get("content");
+    }
+
+    private void linkRepository(String blueprintUuid, String prefix) {
+        BlueprintUpdateDocumentationFieldsCommandRes.BlueprintRepo repo =
+                new BlueprintUpdateDocumentationFieldsCommandRes.BlueprintRepo();
+        repo.setExternalIdentifier("ext-id");
+        repo.setName("repo-name");
+        repo.setDescription("repo-desc");
+        repo.setManifestRootPath("/manifest");
+        repo.setDescriptorTemplatePath("/template");
+        repo.setReadmePath("/readme");
+        repo.setRemoteUrlHttp("https://github.com/org/repo.git");
+        repo.setRemoteUrlSsh("git@github.com:org/repo.git");
+        repo.setDefaultBranch("main");
+        repo.setProviderType(BlueprintRepoProviderTypeRes.GITHUB);
+        repo.setProviderBaseUrl("https://github.com");
+        repo.setOwnerId("org");
+        repo.setOwnerType(BlueprintRepoOwnerTypeRes.ORGANIZATION);
+        BlueprintUpdateDocumentationFieldsCommandRes command = new BlueprintUpdateDocumentationFieldsCommandRes();
+        command.setUuid(blueprintUuid);
+        command.setDisplayName(prefix + "-display");
+        command.setDescription(prefix + "-description");
+        command.setBlueprintRepo(repo);
+        ResponseEntity<String> response = rest.postForEntity(
+                apiUrl(RoutesV2.BLUEPRINTS, "/update-documentation-fields"),
+                new HttpEntity<>(command),
+                String.class);
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
     }
 
     private void assertPublishInvalidManifestReturns400WithHint(

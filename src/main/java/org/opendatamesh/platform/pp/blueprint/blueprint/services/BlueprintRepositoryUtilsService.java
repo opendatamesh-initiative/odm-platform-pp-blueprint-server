@@ -46,7 +46,7 @@ public class BlueprintRepositoryUtilsService {
 
     public void initBlueprintRepository(String blueprintUuid, InitRepositoryCommandRes initRepositoryCommand, HttpHeaders headers) {
         validateInitRepositoryCommand(initRepositoryCommand);
-        BlueprintRepo blueprintRepo = blueprintService.findOne(blueprintUuid).getBlueprintRepo();
+        BlueprintRepo blueprintRepo = findBlueprintRepoOrThrow(blueprintUuid);
 
         String branch = StringUtils.hasText(initRepositoryCommand.getBranch())
                 ? initRepositoryCommand.getBranch()
@@ -111,7 +111,7 @@ public class BlueprintRepositoryUtilsService {
             RepositoryContentReadReq readRequest,
             HttpHeaders headers) {
 
-        BlueprintRepo blueprintRepo = blueprintService.findOne(readRequest.getUuid()).getBlueprintRepo();
+        BlueprintRepo blueprintRepo = findBlueprintRepoOrThrow(readRequest.getUuid());
 
         GitReference pointer = resolveGitPointer(readRequest.getBranch(), readRequest.getTag(), readRequest.getCommit(), blueprintRepo.getDefaultBranch());
         RepositoryPointer repositoryPointer = buildRepositoryPointer(pointer);
@@ -160,6 +160,15 @@ public class BlueprintRepositoryUtilsService {
             throw new BadRequestException("Failed to access repository (e.g. branch not found): " + e.getMessage(), e);
         }
         return new RepositoryContentReadRes(result);
+    }
+
+    private BlueprintRepo findBlueprintRepoOrThrow(String blueprintUuid) {
+        BlueprintRepo blueprintRepo = blueprintService.findOne(blueprintUuid).getBlueprintRepo();
+        if (blueprintRepo == null) {
+            throw new BadRequestException(
+                    "Blueprint does not have an associated repository; repository content is not available for blueprint " + blueprintUuid);
+        }
+        return blueprintRepo;
     }
 
     private GitReference resolveGitPointer(String branch, String tag, String commit, String defaultBranch) {
