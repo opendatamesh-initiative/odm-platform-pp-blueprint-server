@@ -1,14 +1,20 @@
 package org.opendatamesh.platform.pp.blueprint.blueprintversion.services.usecases.updatedataproduct;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import org.opendatamesh.platform.git.exceptions.GitOperationException;
 import org.opendatamesh.platform.git.model.*;
 import org.opendatamesh.platform.git.provider.GitProvider;
 import org.opendatamesh.platform.git.provider.GitProviderIdentifier;
 import org.opendatamesh.platform.pp.blueprint.blueprint.entities.Blueprint;
+import org.opendatamesh.platform.pp.blueprint.blueprintversion.services.usecases.BlueprintDataProductDescriptorService;
+import org.opendatamesh.platform.pp.blueprint.blueprintversion.services.usecases.BlueprintDataProductDescriptorService.UnreadableDescriptorException;
 import org.opendatamesh.platform.pp.blueprint.blueprintversion.services.usecases.BlueprintGitNamingConventions;
 import org.opendatamesh.platform.pp.blueprint.blueprintversion.services.usecases.instantiate.SourceRepositoryDto;
 import org.opendatamesh.platform.pp.blueprint.exceptions.InternalException;
 import org.opendatamesh.platform.pp.blueprint.git.provider.GitProviderFactory;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
 import org.springframework.http.HttpHeaders;
 import org.springframework.util.StringUtils;
 
@@ -18,19 +24,30 @@ import java.nio.file.*;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 class UpdateDataProductGitOutboundPortImpl implements UpdateDataProductGitOutboundPort {
 
+    static final int TAG_PAGE_SIZE = 100;
+
     private final HttpHeaders gitProviderHttpHeaders;
     private final GitProviderFactory gitProviderFactory;
+    private final BlueprintDataProductDescriptorService blueprintDataProductDescriptorService;
     private GitProvider gitProvider;
 
-    UpdateDataProductGitOutboundPortImpl(HttpHeaders gitProviderHttpHeaders, GitProviderFactory gitProviderFactory) {
+    UpdateDataProductGitOutboundPortImpl(
+            HttpHeaders gitProviderHttpHeaders,
+            GitProviderFactory gitProviderFactory,
+            BlueprintDataProductDescriptorService blueprintDataProductDescriptorService) {
         this.gitProviderHttpHeaders = gitProviderHttpHeaders;
         this.gitProviderFactory = gitProviderFactory;
+        this.blueprintDataProductDescriptorService = blueprintDataProductDescriptorService;
     }
 
     @Override
@@ -41,6 +58,59 @@ class UpdateDataProductGitOutboundPortImpl implements UpdateDataProductGitOutbou
         initGitProvider(parentBlueprint);
         List<SourceRepositoryDto> uniqueSources = dedupeSources(sources);
         openSourcesRecursively(uniqueSources, 0, new LinkedHashMap<>(), operation);
+    }
+
+    @Override
+    public List<String> listTagNames(Repository repository, String prefix) {
+        GitProvider provider = requireGitProvider();
+        Set<String> names = new LinkedHashSet<>();
+        Pageable pageable = PageRequest.of(0, TAG_PAGE_SIZE);
+        while (true) {
+            Page<Tag> page = provider.listTags(repository, pageable);
+            List<Tag> tags = page == null ? List.of() : page.getContent();
+            boolean newNames = false;
+            for (Tag tag : tags) {
+                if (tag != null && tag.getName() != null && names.add(tag.getName())) {
+                    newNames = true;
+                }
+            }
+            // Stop on a short or empty page, and when a page brings nothing new:
+            // some providers ignore the page number and return the same page forever.
+            // The short-page stop relies on providers honouring the requested page size:
+            // a provider returning fewer tags per page than asked while more exist is read only in part.
+            if (tags.size() < pageable.getPageSize() || !newNames) {
+                break;
+            }
+            pageable = pageable.next();
+        }
+        return names.stream()
+                .filter(name -> name.startsWith(prefix))
+                .toList();
+    }
+
+    @Override
+    public Optional<JsonNode> readDescriptorBlueprint(
+            Repository repository,
+            RepositoryPointer pointer,
+            String descriptorTemplatePath) {
+        AtomicReference<Optional<JsonNode>> blueprint = new AtomicReference<>(Optional.empty());
+        AtomicReference<UnreadableDescriptorException> unreadable = new AtomicReference<>();
+        requireGitProvider().gitOperation().readRepository(
+                repository,
+                pointer,
+                repositoryDir -> {
+                    // Caught here and rethrown after the clone, so the Git layer cannot wrap it.
+                    try {
+                        blueprint.set(blueprintDataProductDescriptorService
+                                .readBlueprintLineage(repositoryDir.toPath(), descriptorTemplatePath));
+                    } catch (UnreadableDescriptorException e) {
+                        unreadable.set(e);
+                    }
+                });
+        if (unreadable.get() != null) {
+            throw unreadable.get();
+        }
+        return blueprint.get();
     }
 
     @Override
@@ -85,6 +155,13 @@ class UpdateDataProductGitOutboundPortImpl implements UpdateDataProductGitOutbou
                         parentBlueprint.getBlueprintRepo().getProviderType().name(),
                         parentBlueprint.getBlueprintRepo().getProviderBaseUrl()),
                 gitProviderHttpHeaders);
+    }
+
+    private GitProvider requireGitProvider() {
+        if (gitProvider == null) {
+            throw new InternalException("Git provider is not bound; open the sources first");
+        }
+        return gitProvider;
     }
 
     private List<SourceRepositoryDto> dedupeSources(List<SourceRepositoryDto> sources) {

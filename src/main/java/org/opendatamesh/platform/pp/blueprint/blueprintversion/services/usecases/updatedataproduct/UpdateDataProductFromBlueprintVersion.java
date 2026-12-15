@@ -30,6 +30,7 @@ class UpdateDataProductFromBlueprintVersion implements UseCase {
     private final UpdateDataProductManifestOutboundPort manifestPort;
     private final UpdateDataProductTemplatingOutboundPort templatingPort;
     private final UpdateDataProductGitOutboundPort gitPort;
+    private final UpdateCheckpointResolver checkpointResolver;
 
     private final List<String> warnings = new ArrayList<>();
 
@@ -46,6 +47,7 @@ class UpdateDataProductFromBlueprintVersion implements UseCase {
         this.manifestPort = manifestPort;
         this.templatingPort = templatingPort;
         this.gitPort = gitPort;
+        this.checkpointResolver = new UpdateCheckpointResolver(gitPort);
     }
 
     @Override
@@ -84,10 +86,13 @@ class UpdateDataProductFromBlueprintVersion implements UseCase {
 
         List<UpdateDataProductTargetResult> results = new ArrayList<>();
         gitPort.openSources(nextVersion.getBlueprint(), sourceRepositories, sourcePaths -> {
+            UpdateCheckpoints checkpoints = resolveCheckpoints(
+                    nextVersion, requireTargetRepository(targetsByKey, rootTargetRepositoryKey));
             for (Map.Entry<String, List<UpdateRoute>> entry : routesByTargetKey.entrySet()) {
                 UpdateDataProductTargetRepositoryDto targetRepository = requireTargetRepository(targetsByKey, entry.getKey());
                 var result = updateTargetRepository(
                         nextVersion,
+                        checkpoints,
                         nextParentParameters,
                         modulesParameters,
                         modulesByAlias,
@@ -100,6 +105,39 @@ class UpdateDataProductFromBlueprintVersion implements UseCase {
         });
 
         presenter.presentResult(new UpdateDataProductResult(results, warnings));
+    }
+
+    /**
+     * Resolves, on the root target repository, the checkpoint every target starts from and the
+     * checkpoint tag of this update (first free revision of the next version). Both are shared by all
+     * targets, so that the tags of one update have the same name on every repository.
+     */
+    private UpdateCheckpoints resolveCheckpoints(
+            BlueprintVersion nextVersion,
+            UpdateDataProductTargetRepositoryDto rootTarget) {
+        List<String> checkpointTagNames = gitPort.listTagNames(
+                rootTarget.repository(), BlueprintGitNamingConventions.CHECKPOINT_TAG_PREFIX);
+        UpdateCheckpointResolver.Resolution resolution = checkpointResolver.resolve(
+                command.blueprintName(),
+                command.currentVersionNumber(),
+                isParametersOnlyUpdate(),
+                rootTarget,
+                nextVersion.getBlueprint().getBlueprintRepo().getDescriptorTemplatePath(),
+                checkpointTagNames);
+        warnings.addAll(resolution.warnings());
+        // From the root's tags only: a leftover tag on a non-root target (partial failure) makes its push fail.
+        String nextCheckpointTag = BlueprintGitNamingConventions.nextFreeCheckpointTag(
+                command.nextVersionNumber(), checkpointTagNames);
+        return new UpdateCheckpoints(resolution.checkpointTag(), nextCheckpointTag);
+    }
+
+    private boolean isParametersOnlyUpdate() {
+        return command.currentVersionNumber().equals(command.nextVersionNumber());
+    }
+
+    private String parametersChangeTitle(String nextCheckpointTag) {
+        return "Change blueprint parameters (blueprint %s@%s, checkpoint %s)"
+                .formatted(command.blueprintName(), command.nextVersionNumber(), nextCheckpointTag);
     }
 
     private Map<String, UpdateDataProductTargetRepositoryDto> indexTargetRepositoriesByKey(
@@ -121,6 +159,7 @@ class UpdateDataProductFromBlueprintVersion implements UseCase {
 
     private UpdateDataProductTargetResult updateTargetRepository(
             BlueprintVersion nextVersion,
+            UpdateCheckpoints checkpoints,
             Map<String, JsonNode> nextParentParameters,
             Map<String, Map<String, JsonNode>> modulesParameters,
             Map<String, BlueprintVersion> modulesByAlias,
@@ -135,10 +174,12 @@ class UpdateDataProductFromBlueprintVersion implements UseCase {
 
         String targetRepositoryKey = targetRepository.targetId();
 
-        String currentCheckpointTag = BlueprintGitNamingConventions.checkpointTag(command.currentVersionNumber());
-        String nextCheckpointTag = BlueprintGitNamingConventions.checkpointTag(command.nextVersionNumber());
-        String updateBranchName = BlueprintGitNamingConventions.updateBranchName(command.nextVersionNumber());
-        String commitMessage = "Update data product from blueprint %s@%s -> %s".formatted(command.blueprintName(), command.currentVersionNumber(), command.nextVersionNumber());
+        String currentCheckpointTag = checkpoints.current();
+        String nextCheckpointTag = checkpoints.next();
+        String updateBranchName = BlueprintGitNamingConventions.updateBranchName(nextCheckpointTag);
+        String commitMessage = isParametersOnlyUpdate()
+                ? parametersChangeTitle(nextCheckpointTag)
+                : "Update data product from blueprint %s@%s -> %s".formatted(command.blueprintName(), command.currentVersionNumber(), command.nextVersionNumber());
         AtomicReference<UpdateTargetGitResult> gitResultHolder = new AtomicReference<>();
 
         gitPort.openTargetAtCheckpoint(
@@ -430,15 +471,19 @@ class UpdateDataProductFromBlueprintVersion implements UseCase {
         String prTarget = StringUtils.hasText(target.pullRequestTargetBranch())
                 ? target.pullRequestTargetBranch()
                 : target.repository().getDefaultBranch();
+        String title = isParametersOnlyUpdate()
+                ? parametersChangeTitle(nextTag)
+                : "Update data product to blueprint %s@%s".formatted(command.blueprintName(), command.nextVersionNumber());
+        String body = isParametersOnlyUpdate()
+                ? "Automated blueprint parameters change from checkpoint %s to %s.".formatted(currentTag, nextTag)
+                : "Automated update from blueprint checkpoint %s to %s.".formatted(currentTag, nextTag);
         try {
             return gitPort.openPullRequest(
                     target.repository(),
                     gitResult.updateBranchName(),
                     prTarget,
-                    "Update data product to blueprint %s@%s"
-                            .formatted(command.blueprintName(), command.nextVersionNumber()),
-                    "Automated update from blueprint checkpoint %s to %s."
-                            .formatted(currentTag, nextTag));
+                    title,
+                    body);
         } catch (GitException e) {
             warnings.add(buildPullRequestWarning(target.repository(), gitResult, e));
             return null;
@@ -468,9 +513,6 @@ class UpdateDataProductFromBlueprintVersion implements UseCase {
         if (!StringUtils.hasText(command.nextVersionNumber())) {
             throw new BadRequestException("Next blueprint version number is required");
         }
-        if (command.currentVersionNumber().equals(command.nextVersionNumber())) {
-            throw new BadRequestException("Current and next blueprint version numbers must be different");
-        }
         if (command.parameters() == null) {
             throw new BadRequestException("Blueprint parameters are required");
         }
@@ -489,5 +531,11 @@ class UpdateDataProductFromBlueprintVersion implements UseCase {
                 throw new BadRequestException("Target repository reference is required at index %s".formatted(i));
             }
         }
+    }
+
+    /**
+     * Checkpoint tag the targets are opened at, and checkpoint tag created by this update.
+     */
+    private record UpdateCheckpoints(String current, String next) {
     }
 }

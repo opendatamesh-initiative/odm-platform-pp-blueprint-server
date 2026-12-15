@@ -76,7 +76,14 @@ public class BlueprintVersionsUseCaseController {
             summary = "Update a data product repository from a new blueprint version",
             description = "Creates a temporary update branch from the current data-product checkpoint tag, "
                     + "renders the next blueprint version, tags the next checkpoint, pushes branch and tag, "
-                    + "and optionally opens a pull request (best-effort)."
+                    + "and optionally opens a pull request (best-effort). "
+                    + "When nextVersionNumber equals currentVersionNumber, the same version is rendered again "
+                    + "with the given parameters (parameters-only update). "
+                    + "The current checkpoint is the highest revision of blueprint-v<current> (blueprint-v<current>, "
+                    + "-r2, -r3, ...) whose descriptor blueprint block matches the one on the root target's "
+                    + "integration branch; the new checkpoint is the first free revision of blueprint-v<next>, "
+                    + "and the update branch is update/<new checkpoint>. Skipped revisions and a missing match "
+                    + "are reported as warnings."
     )
     @ApiResponses(value = {
             @ApiResponse(responseCode = "200", description = "Data product updated successfully (warnings may be present for side-operation failures)",

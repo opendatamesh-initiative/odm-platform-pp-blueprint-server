@@ -34,7 +34,8 @@ public class UpdateDataProductFromBlueprintVersionFactory {
             HttpHeaders headers
     ) {
         UpdateDataProductGitOutboundPort gitPort =
-                new UpdateDataProductGitOutboundPortImpl(headers, gitProviderFactory);
+                new UpdateDataProductGitOutboundPortImpl(
+                        headers, gitProviderFactory, blueprintDataProductDescriptorService);
         UpdateDataProductPersistencyOutboundPort persistencyPort =
                 new UpdateDataProductPersistencyOutboundPortImpl(blueprintVersionCrudService);
         UpdateDataProductManifestOutboundPort manifestPort =

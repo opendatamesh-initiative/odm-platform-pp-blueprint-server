@@ -30,6 +30,7 @@ import org.opendatamesh.platform.git.model.Repository;
 import org.opendatamesh.platform.git.model.RepositoryPointer;
 import org.opendatamesh.platform.git.model.RepositoryPointerBranch;
 import org.opendatamesh.platform.git.model.RepositoryPointerTag;
+import org.opendatamesh.platform.git.model.Tag;
 import org.opendatamesh.platform.git.provider.GitProvider;
 import org.opendatamesh.platform.pp.blueprint.blueprintversion.services.usecases.BlueprintGitNamingConventions;
 import org.opendatamesh.platform.pp.blueprint.rest.v2.BlueprintApplicationIT;
@@ -48,6 +49,8 @@ import org.opendatamesh.platform.pp.blueprint.rest.v2.resources.blueprintversion
 import org.opendatamesh.platform.pp.blueprint.rest.v2.resources.blueprintversion.usecases.updatedataproduct.UpdateDataProductTargetRepositoryRes;
 import org.opendatamesh.platform.pp.blueprint.rest.v2.resources.gitproviders.RepositoryRes;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.Pageable;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
@@ -144,10 +147,11 @@ public class TagBasedThreeWayMergeIT extends BlueprintApplicationIT {
         Files.writeString(sourceDir.resolve(MERGE_FIXTURE), "blueprint-v2\n");
         ResponseEntity<UpdateDataProductResultRes> updateResponse = updateViaApi(context.blueprintName());
         assertThat(updateResponse.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(updateResponse.getBody().getWarnings()).isEmpty();
         assertThat(updateResponse.getBody().getResults().getFirst().getUpdateBranchName())
-                .isEqualTo(BlueprintGitNamingConventions.updateBranchName("2.0.0"));
+                .isEqualTo(BlueprintGitNamingConventions.updateBranchName(BlueprintGitNamingConventions.checkpointTag("2.0.0")));
 
-        String updateBranch = BlueprintGitNamingConventions.updateBranchName("2.0.0");
+        String updateBranch = BlueprintGitNamingConventions.updateBranchName(BlueprintGitNamingConventions.checkpointTag("2.0.0"));
         String checkpointV1 = resolvePeeledTagSha(targetDir, BlueprintGitNamingConventions.checkpointTag("1.0.0"));
         assertThat(resolveMergeBase(targetDir, MAIN, updateBranch)).isEqualTo(checkpointV1);
         assertThat(listTreePaths(targetDir, BlueprintGitNamingConventions.checkpointTag("2.0.0")))
@@ -196,7 +200,7 @@ public class TagBasedThreeWayMergeIT extends BlueprintApplicationIT {
                 """);
         assertThat(updateViaApi(context.blueprintName()).getStatusCode()).isEqualTo(HttpStatus.OK);
 
-        String updateBranch = BlueprintGitNamingConventions.updateBranchName("2.0.0");
+        String updateBranch = BlueprintGitNamingConventions.updateBranchName(BlueprintGitNamingConventions.checkpointTag("2.0.0"));
         assertThat(resolveMergeBase(targetDir, MAIN, updateBranch))
                 .isEqualTo(resolvePeeledTagSha(targetDir, BlueprintGitNamingConventions.checkpointTag("1.0.0")));
 
@@ -244,12 +248,66 @@ public class TagBasedThreeWayMergeIT extends BlueprintApplicationIT {
                 """);
         assertThat(updateViaApi(context.blueprintName()).getStatusCode()).isEqualTo(HttpStatus.OK);
 
-        String updateBranch = BlueprintGitNamingConventions.updateBranchName("2.0.0");
+        String updateBranch = BlueprintGitNamingConventions.updateBranchName(BlueprintGitNamingConventions.checkpointTag("2.0.0"));
         MergePreview preview = previewMerge(targetDir, updateBranch, MAIN);
 
         assertThat(preview.status()).isEqualTo(MergeResult.MergeStatus.CONFLICTING);
         assertThat(preview.conflicts()).containsKey(MERGE_FIXTURE);
         assertThat(preview.conflicts()).doesNotContainKey(USER_FILE);
+
+        deleteCreatedBlueprint(context.blueprintUuid());
+    }
+
+    /**
+     * Scenario 3 (BDMD-5492) — a parameters change merged with squash, then a version update.
+     * The squash merge leaves the -r2 checkpoint commit out of main's history, but main's descriptor
+     * now holds the -r2 blueprint block, so the version update starts from -r2: its PR does not
+     * re-propose the old parameters, and the user's edit survives the merge.
+     */
+    @Test
+    void scenario3_versionUpdateAfterSquashMergedParametersChangeStartsFromThatRevision(
+            @TempDir Path sourceDir, @TempDir Path targetDir) throws Exception {
+        writeSourceBlueprintFiles(sourceDir);
+        Files.writeString(sourceDir.resolve(MERGE_FIXTURE), "blueprint-v1\n");
+        initTargetRepositoryWithUserFiles(targetDir, Map.of(USER_FILE, "# user custom\n"));
+        stubRealLocalGitOperation(sourceDir, targetDir);
+
+        BlueprintPair context = createBlueprintWithVersions("mesh-dp", "1.0.0", "2.0.0");
+        instantiateViaApi(context.blueprintName(), "1.0.0");
+        commitOnMain(targetDir, Map.of(USER_FILE, "# user custom, edited after instantiation\n"), "user edit");
+
+        String firstCheckpoint = BlueprintGitNamingConventions.checkpointTag("1.0.0");
+        String parametersCheckpoint = BlueprintGitNamingConventions.checkpointTag("1.0.0", 2);
+        ResponseEntity<UpdateDataProductResultRes> parametersResponse =
+                updateViaApi(context.blueprintName(), "1.0.0", "1.0.0", 30);
+        assertThat(parametersResponse.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(parametersResponse.getBody().getWarnings()).isEmpty();
+        assertThat(parametersResponse.getBody().getResults().getFirst().getCheckpointTag()).isEqualTo(parametersCheckpoint);
+        String parametersBranch = BlueprintGitNamingConventions.updateBranchName(parametersCheckpoint);
+        assertThat(parentOf(targetDir, parametersBranch)).isEqualTo(resolvePeeledTagSha(targetDir, firstCheckpoint));
+
+        squashMergeIntoMain(targetDir, parametersBranch);
+        assertThat(isAncestor(targetDir, resolvePeeledTagSha(targetDir, parametersCheckpoint), MAIN)).isFalse();
+        assertThat(descriptorOnMain(targetDir).at("/blueprint/parameters/retentionDays").asInt()).isEqualTo(30);
+
+        Files.writeString(sourceDir.resolve(MERGE_FIXTURE), "blueprint-v2\n");
+        ResponseEntity<UpdateDataProductResultRes> versionResponse =
+                updateViaApi(context.blueprintName(), "1.0.0", "2.0.0", 30);
+        assertThat(versionResponse.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(versionResponse.getBody().getWarnings()).isEmpty();
+        String versionCheckpoint = BlueprintGitNamingConventions.checkpointTag("2.0.0");
+        assertThat(versionResponse.getBody().getResults().getFirst().getCheckpointTag()).isEqualTo(versionCheckpoint);
+        String versionBranch = BlueprintGitNamingConventions.updateBranchName(versionCheckpoint);
+        assertThat(parentOf(targetDir, versionBranch)).isEqualTo(resolvePeeledTagSha(targetDir, parametersCheckpoint));
+
+        MergePreview preview = previewMerge(targetDir, versionBranch, MAIN);
+        assertThat(preview.status().isSuccessful()).isTrue();
+        assertThat(preview.conflicts()).isEmpty();
+        assertThat(preview.fileContent(USER_FILE)).isEqualTo("# user custom, edited after instantiation\n");
+        assertThat(preview.fileContent(MERGE_FIXTURE)).isEqualTo("blueprint-v2\n");
+        JsonNode mergedBlueprint = OBJECT_MAPPER.readTree(preview.fileContent("templates/descriptor.json")).path("blueprint");
+        assertThat(mergedBlueprint.path("blueprintVersionNumber").asText()).isEqualTo("2.0.0");
+        assertThat(mergedBlueprint.at("/parameters/retentionDays").asInt()).isEqualTo(30);
 
         deleteCreatedBlueprint(context.blueprintUuid());
     }
@@ -294,6 +352,17 @@ public class TagBasedThreeWayMergeIT extends BlueprintApplicationIT {
         GitProvider mockGitProvider = gitProviderFactoryMock.getMockGitProvider();
         when(mockGitProvider.gitOperation()).thenReturn(gitOperation);
         when(mockGitProvider.getRepository(anyString(), anyString())).thenReturn(Optional.of(new Repository()));
+        // The provider API lists the tags of the data product repository: serve the local ones.
+        when(mockGitProvider.listTags(any(), any(Pageable.class))).thenAnswer(invocation -> {
+            try (Git git = Git.open(targetDir.toFile())) {
+                List<Tag> tags = git.tagList().call().stream()
+                        .map(ref -> new Tag(
+                                org.eclipse.jgit.lib.Repository.shortenRefName(ref.getName()),
+                                ref.getObjectId().getName()))
+                        .toList();
+                return new PageImpl<>(tags);
+            }
+        });
     }
 
     private void initTargetRepositoryWithUserFiles(Path targetDir, Map<String, String> userFiles) throws Exception {
@@ -342,10 +411,15 @@ public class TagBasedThreeWayMergeIT extends BlueprintApplicationIT {
     }
 
     private ResponseEntity<UpdateDataProductResultRes> updateViaApi(String blueprintName) {
+        return updateViaApi(blueprintName, "1.0.0", "2.0.0", 365);
+    }
+
+    private ResponseEntity<UpdateDataProductResultRes> updateViaApi(
+            String blueprintName, String currentVersion, String nextVersion, int retentionDays) {
         UpdateDataProductCommandRes request = new UpdateDataProductCommandRes();
         request.setBlueprintName(blueprintName);
-        request.setCurrentVersionNumber("1.0.0");
-        request.setNextVersionNumber("2.0.0");
+        request.setCurrentVersionNumber(currentVersion);
+        request.setNextVersionNumber(nextVersion);
         request.setCreatePullRequest(false);
 
         UpdateDataProductTargetRepositoryRes target = new UpdateDataProductTargetRepositoryRes();
@@ -355,7 +429,7 @@ public class TagBasedThreeWayMergeIT extends BlueprintApplicationIT {
 
         Map<String, JsonNode> parameters = new LinkedHashMap<>();
         parameters.put("environment", OBJECT_MAPPER.valueToTree("prod"));
-        parameters.put("retentionDays", OBJECT_MAPPER.valueToTree(365));
+        parameters.put("retentionDays", OBJECT_MAPPER.valueToTree(retentionDays));
         request.setParameters(parameters);
 
         return rest.exchange(
@@ -405,6 +479,43 @@ public class TagBasedThreeWayMergeIT extends BlueprintApplicationIT {
             assertThat(git.status().call().isClean()).isTrue();
             return preview;
         }
+    }
+
+    private void squashMergeIntoMain(Path repoDir, String branch) throws Exception {
+        try (Git git = Git.open(repoDir.toFile())) {
+            git.checkout().setName(MAIN).call();
+            MergeResult result = git.merge()
+                    .include(git.getRepository().resolve(Constants.R_HEADS + branch))
+                    .setSquash(true)
+                    .call();
+            assertThat(result.getMergeStatus().isSuccessful()).as("squash merge of %s", branch).isTrue();
+            git.commit().setMessage("Squash merge " + branch).call();
+        }
+    }
+
+    private String parentOf(Path repoDir, String branch) throws Exception {
+        try (Git git = Git.open(repoDir.toFile());
+                RevWalk walk = new RevWalk(git.getRepository())) {
+            RevCommit commit = walk.parseCommit(git.getRepository().resolve(Constants.R_HEADS + branch));
+            assertThat(commit.getParentCount()).isEqualTo(1);
+            return commit.getParent(0).getName();
+        }
+    }
+
+    private boolean isAncestor(Path repoDir, String commitSha, String branch) throws Exception {
+        try (Git git = Git.open(repoDir.toFile());
+                RevWalk walk = new RevWalk(git.getRepository())) {
+            RevCommit commit = walk.parseCommit(ObjectId.fromString(commitSha));
+            RevCommit tip = walk.parseCommit(git.getRepository().resolve(Constants.R_HEADS + branch));
+            return walk.isMergedInto(commit, tip);
+        }
+    }
+
+    private JsonNode descriptorOnMain(Path repoDir) throws Exception {
+        try (Git git = Git.open(repoDir.toFile())) {
+            git.checkout().setName(MAIN).call();
+        }
+        return OBJECT_MAPPER.readTree(repoDir.resolve("templates/descriptor.json").toFile());
     }
 
     private void checkoutRef(Path repoDir, String ref) throws Exception {
