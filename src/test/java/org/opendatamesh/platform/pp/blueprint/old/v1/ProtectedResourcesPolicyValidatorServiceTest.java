@@ -10,6 +10,8 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.opendatamesh.platform.pp.blueprint.blueprintversion.services.usecases.evaluateprotectedresources.EvaluateProtectedResourcesIntegrityCommand;
 import org.opendatamesh.platform.pp.blueprint.blueprintversion.services.usecases.evaluateprotectedresources.EvaluateProtectedResourcesIntegrityFactory;
 import org.opendatamesh.platform.pp.blueprint.blueprintversion.services.usecases.evaluateprotectedresources.EvaluateProtectedResourcesIntegrityPresenter;
+import org.opendatamesh.platform.pp.blueprint.blueprintversion.services.usecases.evaluateprotectedresources.ProductRepoRef;
+import org.opendatamesh.platform.pp.blueprint.blueprintversion.services.usecases.evaluateprotectedresources.ProductRepoRefType;
 import org.opendatamesh.platform.pp.blueprint.old.v1.resources.PolicyEvaluationRequestRes;
 import org.opendatamesh.platform.pp.blueprint.old.v1.resources.PolicyEvaluationResultRes;
 import org.opendatamesh.platform.pp.blueprint.utils.usecases.UseCase;
@@ -55,7 +57,7 @@ class ProtectedResourcesPolicyValidatorServiceTest {
 
         EvaluateProtectedResourcesIntegrityCommand command = captured.get();
         assertThat(command).isNotNull();
-        assertThat(command.rootPublicationRef()).isEqualTo("v1.2.0");
+        assertThat(command.rootRef()).isEqualTo(ProductRepoRef.tag("v1.2.0"));
         assertThat(command.rootProductRepo().remoteUrlHttp()).isEqualTo("https://github.com/org/customer360.git");
         assertThat(command.additionalProductRepos()).hasSize(1);
         assertThat(command.additionalProductRepos().getFirst().repositoryKey()).isEqualTo("infra-repo");
@@ -64,9 +66,55 @@ class ProtectedResourcesPolicyValidatorServiceTest {
         assertThat(command.additionalProductRepos().getFirst().locator().providerType()).isEqualTo("GITHUB");
         assertThat(command.additionalRefs()).hasSize(1);
         assertThat(command.additionalRefs().getFirst().repositoryKey()).isEqualTo("infra-repo");
-        assertThat(command.additionalRefs().getFirst().ref()).isEqualTo("infra-v9");
+        assertThat(command.additionalRefs().getFirst().ref()).isEqualTo(ProductRepoRef.tag("infra-v9"));
         assertThat(command.blueprintName()).isEqualTo("example-blueprint");
         assertThat(command.blueprintVersionNumber()).isEqualTo("1.0.0");
+    }
+
+    /**
+     * Feature: Check the Git reference selected by the caller
+     *
+     * Scenario: Git snapshot wins over the recorded tag
+     *   Given a version resource with a tag and a gitSnapshot
+     *   When the Policy validator maps the integrity command
+     *   Then the root reference is the one of the gitSnapshot
+     */
+    @Test
+    void gitSnapshotReplacesTheRecordedTag() {
+        AtomicReference<EvaluateProtectedResourcesIntegrityCommand> captured = new AtomicReference<>();
+        ProtectedResourcesPolicyValidatorService service = serviceThatCapturesCommand(captured);
+
+        for (ProductRepoRefType type : ProductRepoRefType.values()) {
+            service.evaluate(request(versionWithGitSnapshot(gitSnapshot(type.name(), "ref-name"))));
+
+            assertThat(captured.get().rootRef()).isEqualTo(new ProductRepoRef(type, "ref-name"));
+        }
+    }
+
+    /**
+     * Feature: Check the Git reference selected by the caller
+     *
+     * Scenario: Incomplete Git snapshot does not fall back to the recorded tag
+     *   Given a version resource with a tag and a gitSnapshot without a usable root reference
+     *   When the Policy validator maps the integrity command
+     *   Then the root reference is incomplete, so integrity fails closed
+     */
+    @Test
+    void incompleteGitSnapshotDoesNotFallBackToTheRecordedTag() {
+        AtomicReference<EvaluateProtectedResourcesIntegrityCommand> captured = new AtomicReference<>();
+        ProtectedResourcesPolicyValidatorService service = serviceThatCapturesCommand(captured);
+
+        service.evaluate(request(versionWithGitSnapshot(OBJECT_MAPPER.createObjectNode())));
+        assertThat(captured.get().rootRef()).isEqualTo(new ProductRepoRef(null, null));
+
+        service.evaluate(request(versionWithGitSnapshot(null)));
+        assertThat(captured.get().rootRef()).isEqualTo(new ProductRepoRef(null, null));
+
+        service.evaluate(request(versionWithGitSnapshot(gitSnapshot("UNKNOWN", "ref-name"))));
+        assertThat(captured.get().rootRef()).isEqualTo(new ProductRepoRef(null, "ref-name"));
+
+        service.evaluate(request(versionWithGitSnapshot(gitSnapshot("COMMIT", null))));
+        assertThat(captured.get().rootRef()).isEqualTo(new ProductRepoRef(ProductRepoRefType.COMMIT, null));
     }
 
     /**
@@ -99,7 +147,7 @@ class ProtectedResourcesPolicyValidatorServiceTest {
                 .containsExactly("infra-repo", "infra-repo");
         assertThat(command.additionalRefs())
                 .extracting(entry -> entry.ref())
-                .containsExactly("infra-v9", "infra-v10");
+                .containsExactly(ProductRepoRef.tag("infra-v9"), ProductRepoRef.tag("infra-v10"));
     }
 
     /**
@@ -148,6 +196,18 @@ class ProtectedResourcesPolicyValidatorServiceTest {
         });
         return new ProtectedResourcesPolicyValidatorService(
                 integrityFactory, new BlueprintValidatorProperties(), OBJECT_MAPPER, self);
+    }
+
+    private static ObjectNode versionWithGitSnapshot(ObjectNode gitSnapshot) {
+        ObjectNode payload = versionWithRootAndAdditional(false);
+        ((ObjectNode) payload.path("eventContent").path("dataProductVersion")).set("gitSnapshot", gitSnapshot);
+        return payload;
+    }
+
+    private static ObjectNode gitSnapshot(String type, String name) {
+        ObjectNode gitSnapshot = OBJECT_MAPPER.createObjectNode();
+        gitSnapshot.putObject("root").put("type", type).put("name", name);
+        return gitSnapshot;
     }
 
     private static PolicyEvaluationRequestRes request(JsonNode objectToEvaluate) {

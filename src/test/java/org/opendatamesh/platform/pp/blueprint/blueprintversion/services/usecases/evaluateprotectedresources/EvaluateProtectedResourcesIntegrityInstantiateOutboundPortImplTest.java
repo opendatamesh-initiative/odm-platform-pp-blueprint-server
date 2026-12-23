@@ -63,7 +63,7 @@ class EvaluateProtectedResourcesIntegrityInstantiateOutboundPortImplTest {
                 new EvaluateProtectedResourcesIntegrityInstantiateOutboundPortImpl(factory, validatorProperties());
         BlueprintVersion version = blueprintVersionWithPolyrepoManifest();
         EvaluateProtectedResourcesIntegrityCommand command = new EvaluateProtectedResourcesIntegrityCommand(
-                "root-tag",
+                ProductRepoRef.tag("root-tag"),
                 new ProductRepoLocator(
                         "https://github.com/org/root.git",
                         "GITHUB",

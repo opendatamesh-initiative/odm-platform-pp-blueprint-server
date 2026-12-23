@@ -27,6 +27,26 @@ Registry’s own `old/v1` bridge already translates V2 publication into Policy V
 
 If reconstruction fails (missing identity, Registry down, empty Registry response), evaluation **fails closed**. Missing root tag or root clone URL is not a reconstruction failure; the integrity use case requires those fields only when the recorded parent protects the root target.
 
+### Checking a Git reference before publication
+
+A caller can send `afterState.gitSnapshot` next to `afterState.dataProductVersion`. The Data Product Builder does this from **Validate**, to check the commit it is showing:
+
+```json
+{
+  "afterState": {
+    "dataProductVersion": { "info": {}, "blueprint": {} },
+    "gitSnapshot": { "root": { "type": "COMMIT", "name": "<sha>" } }
+  }
+}
+```
+
+- `type` is `TAG`, `BRANCH` or `COMMIT`; `name` is the tag, the branch or the commit SHA.
+- Step 5 then reads only the product (for its repositories) from Registry. The lineage comes from the descriptor in the payload, and neither the recorded version nor its tag is used, so the version may be unpublished.
+- An incomplete reference is never replaced by the recorded tag: the check fails when the parent blueprint protects the root target.
+- Only the root repository has a reference. If the parent blueprint protects files in another repository, the check fails.
+
+`gitSnapshot` is supported only in a Policy V1 `afterState`; Registry’s publication bridge never sends it.
+
 ## Components
 
 | Class | Role |
@@ -80,4 +100,5 @@ When Policy V2 exists:
 1. Delete this tree (`org.opendatamesh.platform.pp.blueprint.old`)
 2. Add a thin lasting controller on `POST /api/v1/up/validator/evaluate-policy` that maps Policy V2 evaluate payloads to `EvaluateProtectedResourcesIntegrity`
 3. Register the Policy engine/policy on `DATA_PRODUCT_VERSION_PUBLICATION_REQUESTED` instead of `DATA_PRODUCT_VERSION_CREATION`
-4. Drop `odm.product-plane.registry-service.*`
+4. Keep the Builder’s **Validate** working: it relies on `gitSnapshot`, which publication events do not carry
+5. Drop `odm.product-plane.registry-service.*`

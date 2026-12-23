@@ -41,7 +41,7 @@ Environment examples (relaxed binding):
 
 ## Protected-resources validator
 
-Off by default. When `blueprint.validator.active` is `true`, the service registers a Policy engine/policy and evaluates protected paths on data-product version publication. See [Protected resources](../service/protected-resources.md).
+Off by default. When `blueprint.validator.active` is `true`, the service registers a Policy engine/policy and evaluates protected paths on data-product version publication and on **Validate** in the Data Product Builder. See [Protected resources](../service/protected-resources.md).
 
 ```yaml
 blueprint:

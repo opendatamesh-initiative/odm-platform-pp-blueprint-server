@@ -1,6 +1,9 @@
 package org.opendatamesh.platform.pp.blueprint.blueprintversion.services.usecases.evaluateprotectedresources;
 
 import org.opendatamesh.platform.git.model.Repository;
+import org.opendatamesh.platform.git.model.RepositoryPointer;
+import org.opendatamesh.platform.git.model.RepositoryPointerBranch;
+import org.opendatamesh.platform.git.model.RepositoryPointerCommit;
 import org.opendatamesh.platform.git.model.RepositoryPointerTag;
 import org.opendatamesh.platform.git.provider.GitProvider;
 import org.opendatamesh.platform.git.provider.GitProviderIdentifier;
@@ -28,10 +31,10 @@ class EvaluateProtectedResourcesIntegrityGitOutboundPortImpl
     }
 
     @Override
-    public CloseableWorkingTree clonePublishedDataProductVersion(ProductRepoLocator repo, String tag) {
+    public CloseableWorkingTree cloneDataProductRepository(ProductRepoLocator repo, ProductRepoRef ref) {
         HttpHeaders credentials = resolveProductCredentials(repo);
-        Path publishedTree = copyPublishedTreeAtTag(repo, tag, credentials);
-        return new CloseableWorkingTree(publishedTree);
+        Path productTree = copyTreeAtRef(repo, ref, credentials);
+        return new CloseableWorkingTree(productTree);
     }
 
     private HttpHeaders resolveProductCredentials(ProductRepoLocator repo) {
@@ -44,8 +47,8 @@ class EvaluateProtectedResourcesIntegrityGitOutboundPortImpl
                                 + repo.providerType()));
     }
 
-    private Path copyPublishedTreeAtTag(ProductRepoLocator repo, String tag, HttpHeaders credentials) {
-        Path publishedTree = createTempDirectory();
+    private Path copyTreeAtRef(ProductRepoLocator repo, ProductRepoRef ref, HttpHeaders credentials) {
+        Path productTree = createTempDirectory();
         boolean copied = false;
         try {
             GitProvider gitProvider = gitProviderFactory.buildGitProvider(
@@ -54,14 +57,14 @@ class EvaluateProtectedResourcesIntegrityGitOutboundPortImpl
             );
             gitProvider.gitOperation().readRepository(
                     toGitRepository(repo),
-                    new RepositoryPointerTag(tag),
-                    cloneDir -> copyTreeSkippingGit(cloneDir.toPath(), publishedTree)
+                    toRepositoryPointer(ref),
+                    cloneDir -> copyTreeSkippingGit(cloneDir.toPath(), productTree)
             );
             copied = true;
-            return publishedTree;
+            return productTree;
         } finally {
             if (!copied) {
-                CloseableWorkingTree.deleteRecursively(publishedTree);
+                CloseableWorkingTree.deleteRecursively(productTree);
             }
         }
     }
@@ -80,6 +83,14 @@ class EvaluateProtectedResourcesIntegrityGitOutboundPortImpl
         } catch (IOException e) {
             throw new IllegalStateException("Failed to copy the data product version files", e);
         }
+    }
+
+    private RepositoryPointer toRepositoryPointer(ProductRepoRef ref) {
+        return switch (ref.type()) {
+            case TAG -> new RepositoryPointerTag(ref.name());
+            case BRANCH -> new RepositoryPointerBranch(ref.name());
+            case COMMIT -> new RepositoryPointerCommit(ref.name());
+        };
     }
 
     private Repository toGitRepository(ProductRepoLocator repo) {

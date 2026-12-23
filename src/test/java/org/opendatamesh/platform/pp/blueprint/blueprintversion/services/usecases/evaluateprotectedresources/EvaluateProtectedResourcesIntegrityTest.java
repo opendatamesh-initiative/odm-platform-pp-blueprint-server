@@ -56,7 +56,7 @@ class EvaluateProtectedResourcesIntegrityTest {
         ).execute();
 
         assertThat(presenter.passed).isTrue();
-        assertThat(gitPort.refs).containsExactly("root-tag");
+        assertThat(gitPort.refs).containsExactly(ProductRepoRef.tag("root-tag"));
         assertThat(gitPort.urls).containsExactly(ROOT_LOCATOR.remoteUrlHttp());
     }
 
@@ -73,6 +73,63 @@ class EvaluateProtectedResourcesIntegrityTest {
     @Test
     void whenRepositoryOmittedThenUseIsRootTarget(@TempDir Path published, @TempDir Path expected) throws Exception {
         whenRepositoryOmittedThenResolveExplicitRootEvenIfNotFirst(published, expected);
+    }
+
+    /**
+     * Feature: Check the Git reference selected by the caller
+     *
+     * Scenario: The root is cloned at a commit
+     *   Given a root reference that is a commit
+     *   When integrity is evaluated
+     *   Then the root repository is cloned at that commit
+     */
+    @Test
+    void whenRootRefIsCommitThenCloneThatCommit(@TempDir Path published, @TempDir Path expected) throws Exception {
+        Files.writeString(published.resolve("root.txt"), "same");
+        Files.writeString(expected.resolve("root.txt"), "same");
+        ProductRepoRef commit = new ProductRepoRef(ProductRepoRefType.COMMIT, "4f5e6d7");
+        RecordingGitPort gitPort = new RecordingGitPort(published);
+        CapturingPresenter presenter = new CapturingPresenter();
+        new EvaluateProtectedResourcesIntegrity(
+                command(ROOT_LOCATOR, commit, List.of(), List.of()),
+                presenter,
+                persistency(polyrepoManifest(protectedResource("root.txt", null))),
+                gitPort,
+                instantiatePort(Map.of("infra-repo", tree(expected), "app-repo", tree(expected))),
+                new EvaluateProtectedResourcesIntegrityDigestOutboundPortImpl()
+        ).execute();
+
+        assertThat(presenter.passed).isTrue();
+        assertThat(gitPort.refs).containsExactly(commit);
+    }
+
+    /**
+     * Feature: Check the Git reference selected by the caller
+     *
+     * Scenario: An incomplete root reference fails closed
+     *   Given a root reference without a type or without a name
+     *   When integrity is evaluated
+     *   Then the outcome is failed before Git access
+     */
+    @Test
+    void whenRootRefIncompleteThenFailBeforeClone() {
+        for (ProductRepoRef incomplete : List.of(
+                new ProductRepoRef(null, "4f5e6d7"), new ProductRepoRef(ProductRepoRefType.COMMIT, null))) {
+            RecordingGitPort gitPort = new RecordingGitPort(null);
+            CapturingPresenter presenter = new CapturingPresenter();
+            new EvaluateProtectedResourcesIntegrity(
+                    command(ROOT_LOCATOR, incomplete, List.of(), List.of()),
+                    presenter,
+                    persistency(polyrepoManifest(protectedResource("root.txt", null))),
+                    gitPort,
+                    instantiatePort(Map.of()),
+                    new EvaluateProtectedResourcesIntegrityDigestOutboundPortImpl()
+            ).execute();
+
+            assertThat(presenter.failed).isTrue();
+            assertThat(presenter.message).contains("missing its Git repository or reference");
+            assertThat(gitPort.refs).isEmpty();
+        }
     }
 
     /**
@@ -97,7 +154,7 @@ class EvaluateProtectedResourcesIntegrityTest {
                         ROOT_LOCATOR,
                         "root-tag",
                         List.of(new KeyedProductRepoLocator("infra-repo", INFRA_LOCATOR)),
-                        List.of(new KeyedProductRepoRef("infra-repo", "infra-tag"))),
+                        List.of(new KeyedProductRepoRef("infra-repo", ProductRepoRef.tag("infra-tag")))),
                 presenter,
                 persistency(polyrepoManifest(protectedResource("tf.txt", "infra-repo"))),
                 gitPort,
@@ -106,7 +163,7 @@ class EvaluateProtectedResourcesIntegrityTest {
         ).execute();
 
         assertThat(presenter.passed).isTrue();
-        assertThat(gitPort.refs).containsExactly("infra-tag");
+        assertThat(gitPort.refs).containsExactly(ProductRepoRef.tag("infra-tag"));
         assertThat(gitPort.urls).containsExactly(INFRA_LOCATOR.remoteUrlHttp());
     }
 
@@ -191,7 +248,7 @@ class EvaluateProtectedResourcesIntegrityTest {
                         List.of(
                                 new KeyedProductRepoLocator("infra-repo", INFRA_LOCATOR),
                                 new KeyedProductRepoLocator("infra-repo", locator("https://github.com/org/other.git"))),
-                        List.of(new KeyedProductRepoRef("infra-repo", "infra-tag"))),
+                        List.of(new KeyedProductRepoRef("infra-repo", ProductRepoRef.tag("infra-tag")))),
                 presenter,
                 persistency(polyrepoManifest(protectedResource("tf.txt", "infra-repo"))),
                 gitPort,
@@ -238,7 +295,7 @@ class EvaluateProtectedResourcesIntegrityTest {
 
         assertThat(presenter.passed).isTrue();
         assertThat(gitPort.urls).containsExactly(ROOT_LOCATOR.remoteUrlHttp());
-        assertThat(gitPort.refs).containsExactly("root-tag");
+        assertThat(gitPort.refs).containsExactly(ProductRepoRef.tag("root-tag"));
     }
 
     /**
@@ -365,7 +422,7 @@ class EvaluateProtectedResourcesIntegrityTest {
                         shared,
                         "root-tag",
                         List.of(new KeyedProductRepoLocator("infra-repo", shared)),
-                        List.of(new KeyedProductRepoRef("infra-repo", "infra-tag"))),
+                        List.of(new KeyedProductRepoRef("infra-repo", ProductRepoRef.tag("infra-tag")))),
                 presenter,
                 persistency(polyrepoManifest(
                         protectedResource("shared.txt", null),
@@ -376,7 +433,7 @@ class EvaluateProtectedResourcesIntegrityTest {
         ).execute();
 
         assertThat(presenter.passed).isTrue();
-        assertThat(gitPort.refs).containsExactly("root-tag", "infra-tag");
+        assertThat(gitPort.refs).containsExactly(ProductRepoRef.tag("root-tag"), ProductRepoRef.tag("infra-tag"));
         assertThat(gitPort.urls).containsExactly(shared.remoteUrlHttp(), shared.remoteUrlHttp());
     }
 
@@ -400,7 +457,7 @@ class EvaluateProtectedResourcesIntegrityTest {
                         ROOT_LOCATOR,
                         "root-tag",
                         List.of(new KeyedProductRepoLocator("infra-repo", INFRA_LOCATOR)),
-                        List.of(new KeyedProductRepoRef("infra-repo", "infra-tag"))),
+                        List.of(new KeyedProductRepoRef("infra-repo", ProductRepoRef.tag("infra-tag")))),
                 presenter,
                 persistency(polyrepoManifest(
                         protectedResource("root.txt", null),
@@ -451,7 +508,16 @@ class EvaluateProtectedResourcesIntegrityTest {
 
     private static EvaluateProtectedResourcesIntegrityCommand command(
             ProductRepoLocator rootLocator,
-            String rootRef,
+            String rootTag,
+            List<KeyedProductRepoLocator> additionalLocators,
+            List<KeyedProductRepoRef> additionalRefs
+    ) {
+        return command(rootLocator, ProductRepoRef.tag(rootTag), additionalLocators, additionalRefs);
+    }
+
+    private static EvaluateProtectedResourcesIntegrityCommand command(
+            ProductRepoLocator rootLocator,
+            ProductRepoRef rootRef,
             List<KeyedProductRepoLocator> additionalLocators,
             List<KeyedProductRepoRef> additionalRefs
     ) {
@@ -569,7 +635,7 @@ class EvaluateProtectedResourcesIntegrityTest {
 
     private static final class RecordingGitPort implements EvaluateProtectedResourcesIntegrityGitOutboundPort {
         private final Path tree;
-        private final List<String> refs = new ArrayList<>();
+        private final List<ProductRepoRef> refs = new ArrayList<>();
         private final List<String> urls = new ArrayList<>();
         private RuntimeException failure;
 
@@ -578,8 +644,8 @@ class EvaluateProtectedResourcesIntegrityTest {
         }
 
         @Override
-        public CloseableWorkingTree clonePublishedDataProductVersion(ProductRepoLocator repo, String tag) {
-            refs.add(tag);
+        public CloseableWorkingTree cloneDataProductRepository(ProductRepoLocator repo, ProductRepoRef ref) {
+            refs.add(ref);
             urls.add(repo == null ? null : repo.remoteUrlHttp());
             if (failure != null) {
                 throw failure;
