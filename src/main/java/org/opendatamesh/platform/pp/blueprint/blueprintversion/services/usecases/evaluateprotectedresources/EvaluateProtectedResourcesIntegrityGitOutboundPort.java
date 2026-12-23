@@ -2,5 +2,5 @@ package org.opendatamesh.platform.pp.blueprint.blueprintversion.services.usecase
 
 interface EvaluateProtectedResourcesIntegrityGitOutboundPort {
 
-    CloseableWorkingTree clonePublishedDataProductVersion(ProductRepoLocator repo, String tag);
+    CloseableWorkingTree cloneDataProductRepository(ProductRepoLocator repo, ProductRepoRef ref);
 }

@@ -10,6 +10,8 @@ import org.opendatamesh.platform.pp.blueprint.blueprintversion.services.usecases
 import org.opendatamesh.platform.pp.blueprint.blueprintversion.services.usecases.evaluateprotectedresources.KeyedProductRepoLocator;
 import org.opendatamesh.platform.pp.blueprint.blueprintversion.services.usecases.evaluateprotectedresources.KeyedProductRepoRef;
 import org.opendatamesh.platform.pp.blueprint.blueprintversion.services.usecases.evaluateprotectedresources.ProductRepoLocator;
+import org.opendatamesh.platform.pp.blueprint.blueprintversion.services.usecases.evaluateprotectedresources.ProductRepoRef;
+import org.opendatamesh.platform.pp.blueprint.blueprintversion.services.usecases.evaluateprotectedresources.ProductRepoRefType;
 import org.opendatamesh.platform.pp.blueprint.blueprintversion.services.usecases.evaluateprotectedresources.ProtectedResourceMismatch;
 import org.opendatamesh.platform.pp.blueprint.exceptions.BadRequestException;
 import org.opendatamesh.platform.pp.blueprint.old.v1.resources.PolicyEvaluationRequestRes;
@@ -95,7 +97,7 @@ public class ProtectedResourcesPolicyValidatorService {
             return null;
         }
         return new EvaluateProtectedResourcesIntegrityCommand(
-                versionResource == null ? null : text(versionResource, "tag"),
+                mapRootRef(versionResource),
                 mapProductRepo(versionResource),
                 mapAdditionalProductRepos(versionResource),
                 mapAdditionalRefs(versionResource),
@@ -149,6 +151,24 @@ public class ProtectedResourcesPolicyValidatorService {
         return objectToEvaluate;
     }
 
+    /** A caller-supplied {@code gitSnapshot} replaces the recorded tag, even when it is incomplete. */
+    private ProductRepoRef mapRootRef(JsonNode versionResource) {
+        if (versionResource.has("gitSnapshot")) {
+            JsonNode rootRef = versionResource.get("gitSnapshot").get("root");
+            return new ProductRepoRef(mapRefType(text(rootRef, "type")), text(rootRef, "name"));
+        }
+        return ProductRepoRef.tag(text(versionResource, "tag"));
+    }
+
+    private ProductRepoRefType mapRefType(String type) {
+        for (ProductRepoRefType refType : ProductRepoRefType.values()) {
+            if (refType.name().equals(type)) {
+                return refType;
+            }
+        }
+        return null;
+    }
+
     private ProductRepoLocator mapProductRepo(JsonNode versionResource) {
         if (versionResource == null) {
             return null;
@@ -189,7 +209,7 @@ public class ProtectedResourcesPolicyValidatorService {
                 refs.add(new KeyedProductRepoRef(null, null));
                 continue;
             }
-            refs.add(new KeyedProductRepoRef(text(entry, "repositoryKey"), text(entry, "tag")));
+            refs.add(new KeyedProductRepoRef(text(entry, "repositoryKey"), ProductRepoRef.tag(text(entry, "tag"))));
         }
         return refs;
     }

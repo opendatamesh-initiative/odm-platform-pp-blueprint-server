@@ -198,21 +198,21 @@ class EvaluateProtectedResourcesIntegrity implements UseCase {
             List<ManifestProtectedResource> resources
     ) {
         if (rootKey.equals(repositoryKey)) {
-            if (!isCompleteLocator(command.rootProductRepo()) || !hasText(command.rootPublicationRef())) {
+            if (!isCompleteLocator(command.rootProductRepo()) || !isCompleteRef(command.rootRef())) {
                 presentFailed(List.of(),
-                        "Cannot check protected resources: the data product version is missing its Git repository or tag");
+                        "Cannot check protected resources: the data product version is missing its Git repository or reference");
                 return null;
             }
             return new ProtectedPublishedTarget(
-                    repositoryKey, command.rootProductRepo(), command.rootPublicationRef(), resources);
+                    repositoryKey, command.rootProductRepo(), command.rootRef(), resources);
         }
         List<KeyedProductRepoLocator> locators = exactLocatorMatches(repositoryKey);
         List<KeyedProductRepoRef> refs = exactRefMatches(repositoryKey);
         if (locators.size() != 1 || refs.size() != 1
                 || !isCompleteLocator(locators.get(0).locator())
-                || !hasText(refs.get(0).ref())) {
+                || !isCompleteRef(refs.get(0).ref())) {
             presentFailed(List.of(),
-                    "Cannot check protected resources: publication metadata for repository key '%s' is missing, blank, or duplicated"
+                    "Cannot check protected resources: the Git repository or reference for repository key '%s' is missing, blank, or duplicated"
                             .formatted(repositoryKey));
             return null;
         }
@@ -246,6 +246,10 @@ class EvaluateProtectedResourcesIntegrity implements UseCase {
                 && hasText(locator.providerType());
     }
 
+    private static boolean isCompleteRef(ProductRepoRef ref) {
+        return ref != null && ref.type() != null && hasText(ref.name());
+    }
+
     private void compareProtectedTargets(
             List<ProtectedPublishedTarget> protectedTargets,
             TargetWorkingTrees expected
@@ -259,7 +263,7 @@ class EvaluateProtectedResourcesIntegrity implements UseCase {
                                 .formatted(target.repositoryKey()));
                 return;
             }
-            try (CloseableWorkingTree published = productGitPort.clonePublishedDataProductVersion(
+            try (CloseableWorkingTree published = productGitPort.cloneDataProductRepository(
                     target.locator(), target.ref())) {
                 for (ManifestProtectedResource protectedResource : target.resources()) {
                     compareProtectedResource(protectedResource, published, expectedTree, mismatches);
@@ -447,7 +451,7 @@ class EvaluateProtectedResourcesIntegrity implements UseCase {
     private record ProtectedPublishedTarget(
             String repositoryKey,
             ProductRepoLocator locator,
-            String ref,
+            ProductRepoRef ref,
             List<ManifestProtectedResource> resources
     ) {
     }

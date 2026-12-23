@@ -2,6 +2,6 @@ package org.opendatamesh.platform.pp.blueprint.blueprintversion.services.usecase
 
 public record KeyedProductRepoRef(
         String repositoryKey,
-        String ref
+        ProductRepoRef ref
 ) {
 }

@@ -6,7 +6,7 @@ import java.util.List;
 import java.util.Map;
 
 public record EvaluateProtectedResourcesIntegrityCommand(
-        String rootPublicationRef,
+        ProductRepoRef rootRef,
         ProductRepoLocator rootProductRepo,
         List<KeyedProductRepoLocator> additionalProductRepos,
         List<KeyedProductRepoRef> additionalRefs,

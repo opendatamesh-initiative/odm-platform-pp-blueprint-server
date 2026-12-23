@@ -125,6 +125,57 @@ class ReconstructPublicationRequestedServiceTest {
     }
 
     /**
+     * Feature: Check the Git reference selected by the caller
+     *
+     * Scenario: Git snapshot replaces the recorded version
+     *   Given a Policy V1 afterState with a descriptor and a gitSnapshot
+     *   When reconstruction evaluates the request
+     *   Then the Policy validator receives that descriptor, that gitSnapshot and the product repository
+     *   And no data product version is read from Registry
+     */
+    @Test
+    void gitSnapshotKeepsDescriptorAndSkipsRegistryVersion() {
+        when(registryClient.searchProductsByFqn(FQN)).thenReturn(new PageImpl<>(List.of(product(PRODUCT_UUID))));
+        when(registryClient.getProduct(PRODUCT_UUID)).thenReturn(productWithRepo());
+        when(validatorService.evaluate(any())).thenReturn(passed(1L));
+        ObjectNode payload = v1PayloadWithGitSnapshot(FQN);
+
+        service.evaluate(request(payload));
+
+        ArgumentCaptor<PolicyEvaluationRequestRes> captor = ArgumentCaptor.forClass(PolicyEvaluationRequestRes.class);
+        verify(validatorService).evaluate(captor.capture());
+        JsonNode object = captor.getValue().getObjectToEvaluate();
+        assertThat(object.path("content")).isEqualTo(payload.path("afterState").path("dataProductVersion"));
+        assertThat(object.path("gitSnapshot")).isEqualTo(payload.path("afterState").path("gitSnapshot"));
+        assertThat(object.has("tag")).isFalse();
+        assertThat(object.path("dataProduct").path("dataProductRepo").path("remoteUrlHttp").asText())
+                .isEqualTo("https://github.com/org/customer360.git");
+        assertThat(object.path("dataProduct").path("additionalDataProductRepos").isArray()).isTrue();
+        assertThat(object.path("additionalTags").isArray()).isTrue();
+        verify(registryClient, never()).searchVersions(any(), any());
+        verify(registryClient, never()).getVersion(any());
+    }
+
+    /**
+     * Feature: Check the Git reference selected by the caller
+     *
+     * Scenario: Git snapshot without a data product name fails closed
+     *   Given a Policy V1 afterState with a gitSnapshot whose descriptor has no fullyQualifiedName
+     *   When reconstruction evaluates the request
+     *   Then evaluationResult is false
+     *   And the policy validator is never called
+     */
+    @Test
+    void gitSnapshotWithoutFqnReturns200False() {
+        PolicyEvaluationResultRes result = service.evaluate(request(v1PayloadWithGitSnapshot(null)));
+
+        assertThat(result.getEvaluationResult()).isFalse();
+        assertThat(result.getOutputObject().getMessage())
+                .isEqualTo(ReconstructPublicationRequestedService.MISSING_IDENTITY);
+        verify(validatorService, never()).evaluate(any());
+    }
+
+    /**
      * Feature: Reconstruct V2 publication object from Policy V1
      *
      * Scenario: Missing FQN and version fail closed without integrity
@@ -452,6 +503,14 @@ class ReconstructPublicationRequestedServiceTest {
         blueprint.put("blueprintName", "example-blueprint");
         blueprint.put("blueprintVersionNumber", "1.0.0");
         return root;
+    }
+
+    private static ObjectNode v1PayloadWithGitSnapshot(String fqn) {
+        ObjectNode payload = v1Payload(fqn, VERSION_NUMBER);
+        ((ObjectNode) payload.path("afterState")).putObject("gitSnapshot").putObject("root")
+                .put("type", "COMMIT")
+                .put("name", "4f5e6d7");
+        return payload;
     }
 
     private static ObjectNode v2VersionResource(boolean includeTag, boolean includeRepo) {

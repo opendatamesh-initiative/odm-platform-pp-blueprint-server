@@ -14,6 +14,7 @@ import org.opendatamesh.platform.git.model.Commit;
 import org.opendatamesh.platform.git.model.Repository;
 import org.opendatamesh.platform.git.model.RepositoryPointer;
 import org.opendatamesh.platform.git.model.RepositoryPointerBranch;
+import org.opendatamesh.platform.git.model.RepositoryPointerCommit;
 import org.opendatamesh.platform.git.model.RepositoryPointerTag;
 import org.opendatamesh.platform.git.model.Tag;
 import org.opendatamesh.platform.git.provider.GitProvider;
@@ -28,15 +29,19 @@ import org.opendatamesh.platform.pp.blueprint.rest.v2.resources.blueprint.Bluepr
 import org.opendatamesh.platform.pp.blueprint.rest.v2.resources.blueprintversion.BlueprintVersionRes;
 import org.opendatamesh.platform.pp.blueprint.rest.v2.resources.blueprintversion.usecases.publish.PublishBlueprintVersionCommandRes;
 import org.opendatamesh.platform.pp.blueprint.rest.v2.resources.blueprintversion.usecases.publish.PublishBlueprintVersionResponseRes;
+import org.opendatamesh.platform.pp.blueprint.old.v1.RegistryClient;
 import org.opendatamesh.platform.pp.blueprint.old.v1.resources.PolicyEvaluationRequestRes;
 import org.opendatamesh.platform.pp.blueprint.old.v1.resources.PolicyEvaluationResultRes;
+import org.opendatamesh.platform.pp.blueprint.old.v1.resources.RegistryProductRes;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.data.domain.PageImpl;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
 import java.io.File;
 import java.io.IOException;
@@ -71,6 +76,7 @@ public class ProtectedResourcesValidatorControllerIT extends BlueprintApplicatio
     private static final String EVALUATE_PATH = "/api/v1/up/validator/evaluate-policy";
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
     private static final ObjectMapper YAML_OBJECT_MAPPER = new ObjectMapper(new YAMLFactory());
+    private static final String SNAPSHOT_FQN = "urn:org:dp:customer360";
     private static final String MODULE_STORAGE_CLONE_URL = "https://github.com/org/module-storage-repository.git";
     private static final String MODULE_SERVING_CLONE_URL = "https://github.com/org/module-serving-repository.git";
     private static final List<String> SOURCE_REPO_RESOURCE_FILES = List.of(
@@ -89,6 +95,8 @@ public class ProtectedResourcesValidatorControllerIT extends BlueprintApplicatio
 
     @Autowired
     private GitProviderFactoryMock gitProviderFactoryMock;
+    @MockitoBean
+    private RegistryClient registryClient;
 
     @BeforeEach
     @AfterEach
@@ -237,7 +245,7 @@ public class ProtectedResourcesValidatorControllerIT extends BlueprintApplicatio
      *   When the validator evaluates the request
      *   Then the response status is 200
      *   And evaluationResult is false
-     *   And the message states the data product version is missing its Git repository or tag
+     *   And the message states the data product version is missing its Git repository or reference
      */
     @Test
     void applicableMissingTagAndRepoFails() throws Exception {
@@ -252,7 +260,7 @@ public class ProtectedResourcesValidatorControllerIT extends BlueprintApplicatio
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(response.getBody().getEvaluationResult()).isFalse();
         assertThat(response.getBody().getOutputObject().getMessage())
-                .contains("missing its Git repository or tag");
+                .contains("missing its Git repository or reference");
         deleteCreatedBlueprint(context);
     }
 
@@ -285,6 +293,70 @@ public class ProtectedResourcesValidatorControllerIT extends BlueprintApplicatio
                 .contains("Protected resources match the blueprint");
         verify(gitOperation, never()).pushBranch(any(), anyString());
         verify(gitOperation, never()).pushTag(any(), anyString());
+        deleteCreatedBlueprint(context);
+    }
+
+    /**
+     * Feature: Check the Git reference selected by the caller
+     *
+     * Scenario: The commit of the Git snapshot is checked before publication
+     *   Given a Policy V1 afterState with a descriptor and a gitSnapshot naming a commit
+     *   And the data product version does not exist in Registry
+     *   When the validator evaluates the request
+     *   Then evaluationResult is true
+     *   And the data product repository was read at that commit
+     */
+    @Test
+    void gitSnapshotCommitIsCheckedWithoutPublishedVersion(@TempDir Path sourceDir, @TempDir Path productDir)
+            throws Exception {
+        writeSourceBlueprintFiles(sourceDir);
+        copyProtectedPublishedFiles(sourceDir, productDir);
+        BlueprintContext context = createBlueprintAndVersion(
+                "snapshot-commit", "1.2.0", manifestMonorepoNoComposition());
+        GitOperation gitOperation = stubGit(sourceDir, productDir);
+        stubRegistryProduct();
+        ObjectNode gitSnapshot = OBJECT_MAPPER.createObjectNode();
+        gitSnapshot.putObject("root").put("type", "COMMIT").put("name", "4f5e6d7");
+
+        ResponseEntity<PolicyEvaluationResultRes> response = evaluate(evaluationRequest(
+                v1AfterState(lineageContent(context.blueprintName, context.versionNumber), gitSnapshot)));
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(response.getBody().getOutputObject().getMessage())
+                .contains("Protected resources match the blueprint");
+        assertThat(response.getBody().getEvaluationResult()).isTrue();
+        verify(gitOperation).readRepository(
+                argThat(repository -> repository.getCloneUrlHttp().contains("customer360")),
+                argThat(pointer -> pointer instanceof RepositoryPointerCommit && "4f5e6d7".equals(pointer.getRefValue())),
+                any());
+        verify(registryClient, never()).searchVersions(any(), any());
+        deleteCreatedBlueprint(context);
+    }
+
+    /**
+     * Feature: Check the Git reference selected by the caller
+     *
+     * Scenario: An empty Git snapshot fails closed
+     *   Given a Policy V1 afterState with a descriptor and an empty gitSnapshot
+     *   When the validator evaluates the request
+     *   Then evaluationResult is false
+     *   And the message states the Git reference is missing
+     *   And the published version is not used instead
+     */
+    @Test
+    void emptyGitSnapshotFailsClosed() throws Exception {
+        BlueprintContext context = createBlueprintAndVersion(
+                "snapshot-empty", "1.2.0", manifestMonorepoNoComposition());
+        stubRegistryProduct();
+
+        ResponseEntity<PolicyEvaluationResultRes> response = evaluate(evaluationRequest(v1AfterState(
+                lineageContent(context.blueprintName, context.versionNumber), OBJECT_MAPPER.createObjectNode())));
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(response.getBody().getEvaluationResult()).isFalse();
+        assertThat(response.getBody().getOutputObject().getMessage())
+                .contains("missing its Git repository or reference");
+        verify(registryClient, never()).searchVersions(any(), any());
         deleteCreatedBlueprint(context);
     }
 
@@ -1035,6 +1107,25 @@ public class ProtectedResourcesValidatorControllerIT extends BlueprintApplicatio
         ObjectNode dataProduct = version.putObject("dataProduct");
         dataProduct.set("dataProductRepo", productRepo);
         return root;
+    }
+
+    private ObjectNode v1AfterState(ObjectNode descriptor, ObjectNode gitSnapshot) {
+        descriptor.putObject("info").put("fullyQualifiedName", SNAPSHOT_FQN).put("version", "2.0.0");
+        ObjectNode root = OBJECT_MAPPER.createObjectNode();
+        ObjectNode afterState = root.putObject("afterState");
+        afterState.set("dataProductVersion", descriptor);
+        afterState.set("gitSnapshot", gitSnapshot);
+        return root;
+    }
+
+    private void stubRegistryProduct() {
+        RegistryProductRes summary = new RegistryProductRes();
+        summary.setUuid("snapshot-product-uuid");
+        summary.setFqn(SNAPSHOT_FQN);
+        ObjectNode product = OBJECT_MAPPER.createObjectNode();
+        product.set("dataProductRepo", productRepoNode());
+        when(registryClient.searchProductsByFqn(SNAPSHOT_FQN)).thenReturn(new PageImpl<>(List.of(summary)));
+        when(registryClient.getProduct("snapshot-product-uuid")).thenReturn(product);
     }
 
     private ObjectNode productRepoNode() {

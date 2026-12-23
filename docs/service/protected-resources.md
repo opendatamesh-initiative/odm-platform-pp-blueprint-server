@@ -80,6 +80,10 @@ When a data product version is published and the validator is active:
 4. **All path mismatches are reported together** in one failure message (file missing from the data product version, not produced by the blueprint, or contents differ).
 5. Infrastructure errors — clone, authentication, timeout, or failed re-instantiation — **stop immediately**. The check cannot continue, so remaining repositories are not cloned.
 
+### Checking before publication
+
+**Validate** in the Data Product Builder runs the same check on the commit of the selected branch or tag, instead of the tag of a published version. Files are read from Git, so changes not yet saved to the repository are not checked. Only the root repository is available there: the check fails if the parent blueprint protects files in another repository.
+
 ---
 
 ↑ Back to [docs index](../README.md)

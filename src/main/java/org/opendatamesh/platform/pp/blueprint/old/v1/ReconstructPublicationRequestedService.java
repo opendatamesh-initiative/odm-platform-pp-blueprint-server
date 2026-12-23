@@ -19,15 +19,17 @@ import java.util.List;
 
 /**
  * Policy V1 evaluate adapter: reconstruct a V2 nested version resource from Registry, then
- * delegate to {@link ProtectedResourcesPolicyValidatorService}. Registry is called only here so this
- * package can be deleted when Policy V2 forwards {@code DATA_PRODUCT_VERSION_PUBLICATION_REQUESTED}
- * with complete root and additional locator/ref context.
+ * delegate to {@link ProtectedResourcesPolicyValidatorService}. When {@code afterState.gitSnapshot} is
+ * present, that Git reference is checked instead of the tag recorded on the version. Registry is called
+ * only here so this package can be deleted when Policy V2 forwards
+ * {@code DATA_PRODUCT_VERSION_PUBLICATION_REQUESTED} with complete root and additional locator/ref context, once {@code gitSnapshot}
+ * is supported there too.
  */
 @Service
 public class ReconstructPublicationRequestedService {
 
     static final String MISSING_CLONE_METADATA =
-            "Cannot check protected resources: the data product version is missing its Git repository or tag";
+            "Cannot check protected resources: the data product version is missing its Git repository or reference";
     static final String MISSING_IDENTITY =
             "Cannot check protected resources: the data product name or version could not be determined";
 
@@ -81,6 +83,34 @@ public class ReconstructPublicationRequestedService {
         }
 
         JsonNode descriptor = extractDescriptor(afterState);
+        if (afterIsObject && afterState.has("gitSnapshot")) {
+            return reconstructFromGitSnapshot(descriptor, afterState.get("gitSnapshot"));
+        }
+        return reconstructFromRegistryVersion(descriptor);
+    }
+
+    /**
+     * The caller names the Git state to check (e.g. the Builder's selected branch), so the descriptor in
+     * hand is kept and Registry only provides the product repositories. The version may not exist yet.
+     */
+    private JsonNode reconstructFromGitSnapshot(JsonNode descriptor, JsonNode gitSnapshot) {
+        String fqn = readFqn(descriptor);
+        if (!StringUtils.hasText(fqn)) {
+            throw new RegistryReconstructionException(MISSING_IDENTITY);
+        }
+
+        log.debug("Checking the caller-supplied Git snapshot for FQN={}", fqn);
+
+        ObjectNode reconstructed = objectMapper.createObjectNode();
+        reconstructed.set("content", descriptor);
+        reconstructed.set("gitSnapshot", gitSnapshot);
+        nestProduct(reconstructed, uniqueProduct(fqn).getUuid());
+        ensureAdditionalReposArray(reconstructed);
+        ensureAdditionalTagsArray(reconstructed);
+        return reconstructed;
+    }
+
+    private JsonNode reconstructFromRegistryVersion(JsonNode descriptor) {
         String fqn = readFqn(descriptor);
         String versionNumber = readVersion(descriptor);
         if (!StringUtils.hasText(fqn) || !StringUtils.hasText(versionNumber)) {
